@@ -62,6 +62,13 @@ cmake --preset plugin-macos && cmake --build build/plugin-macos --config Release
 cmake --preset plugin-macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" && cmake --build build/plugin-macos --config Release -j
 ```
 
+For iOS / iPadOS (Standalone app + AUv3 extension) — required for any change to `packages/plugin-juce/` or `packages/web-ui/`:
+```bash
+./tools/agent-harness/verify_plugin_ios.sh            # unsigned Simulator build + AUv3 Info.plist checks
+./tools/agent-harness/verify_plugin_ios.sh --device   # unsigned arm64 device compile check
+```
+iOS-specific rules live in `docs/IOS.md` (no desktop-only sizing on iOS, platform checks via `config/platform.ts`, never `#if JUCE_IOS` inside `core-cpp`).
+
 ---
 
 ## 4. Feature Extension Playbooks for Worker Agents

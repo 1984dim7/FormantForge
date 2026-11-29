@@ -15,6 +15,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(FORMANT_PLUGIN_FORMATS AUv3 Standalone)
 endif()
 
+# iOS code signing: leave empty for unsigned Simulator / CI builds.
+# For device / TestFlight builds pass -DFORMANT_IOS_DEVELOPMENT_TEAM=<10-char Team ID>.
+set(FORMANT_IOS_DEVELOPMENT_TEAM "" CACHE STRING "Apple Developer Team ID for signed iOS builds")
+
 juce_add_plugin(FormantForgePlugin
     COMPANY_NAME "Altview Audio"
     PLUGIN_MANUFACTURER_CODE Alvw
@@ -32,13 +36,19 @@ juce_add_plugin(FormantForgePlugin
     MICROPHONE_PERMISSION_ENABLED FALSE
     IPHONEOS_DEPLOYMENT_TARGET "15.0"
     TARGETED_DEVICE_FAMILY "1,2"
+    BACKGROUND_AUDIO_ENABLED TRUE
+    REQUIRES_FULL_SCREEN FALSE
+    DEVELOPMENT_TEAM_ID "${FORMANT_IOS_DEVELOPMENT_TEAM}"
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    set_target_properties(FormantForgePlugin PROPERTIES
-        XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO"
-        XCODE_ATTRIBUTE_ENABLE_BITCODE "NO"
-    )
+    set(_ff_ios_targets FormantForgePlugin FormantForgePlugin_Standalone FormantForgePlugin_AUv3)
+    foreach(_t IN LISTS _ff_ios_targets)
+        set_target_properties(${_t} PROPERTIES XCODE_ATTRIBUTE_ENABLE_BITCODE "NO")
+        if(FORMANT_IOS_DEVELOPMENT_TEAM STREQUAL "")
+            set_target_properties(${_t} PROPERTIES XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO")
+        endif()
+    endforeach()
 endif()
 
 # Bundle built packages/web-ui/dist files into C++ BinaryData or embedded zip

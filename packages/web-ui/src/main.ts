@@ -13,6 +13,7 @@ import { PianoKeyboard } from './components/PianoKeyboard';
 import { SpectrumAndModes } from './components/SpectrumAndModes';
 import { isTrialMode, TRIAL_ALLOWED_SLUGS } from './config/edition';
 import { getInitialLang, HELP_ITEMS, I18nKey, InstrumentCategory, Lang, saveLang, t } from './config/i18n';
+import { applyHostPlatform } from './config/platform';
 import { applyTheme, getInitialTheme, ThemeId, THEMES } from './config/themes';
 import {
   FactoryPresetItem,
@@ -323,7 +324,8 @@ async function bootstrap(): Promise<void> {
   const modalBackBtn = document.getElementById('modal-back-btn')!;
   const modalCloseBtn = document.getElementById('modal-close-btn')!;
 
-  const bridge: FormantBridge = hasNativeHostBridge() ? new NativeHostBridge() : new BrowserWasmBridge();
+  const hostPlatform = applyHostPlatform();
+  const bridge: FormantBridge = hasNativeHostBridge() ? new NativeHostBridge(hostPlatform) : new BrowserWasmBridge();
   const viewport = new AcousticViewport3D(viewportEl);
   const spectrum = new SpectrumAndModes(document.getElementById('ff-spectrum-canvas') as HTMLCanvasElement);
 
@@ -369,26 +371,70 @@ async function bootstrap(): Promise<void> {
     performBtn.classList.toggle('active', leftHidden);
   };
 
+  // Compact (phone) layout: drawers become slide-over sheets above the 3D stage,
+  // only one open at a time. Desktop/iPad keep the side-by-side columns.
+  const compactMql = window.matchMedia('(max-width: 760px), (max-height: 500px)');
+  const isCompact = () => shellEl.classList.contains('is-compact');
+  const leftOpen = () => !shellEl.classList.contains('hide-left') && !shellEl.classList.contains('perform-mode');
+  const rightOpen = () => !shellEl.classList.contains('hide-right');
+  const openLeft = () => {
+    shellEl.classList.remove('perform-mode', 'hide-left');
+    if (isCompact()) shellEl.classList.add('hide-right');
+  };
+  const openRight = () => {
+    shellEl.classList.remove('hide-right');
+    if (isCompact()) shellEl.classList.add('hide-left');
+  };
+  const closeSheets = () => {
+    shellEl.classList.add('hide-left', 'hide-right');
+    syncDrawerButtons();
+  };
+
   edgeLeftBtn.addEventListener('click', () => {
-    if (shellEl.classList.contains('perform-mode')) {
-      shellEl.classList.remove('perform-mode', 'hide-left');
-    } else {
-      shellEl.classList.toggle('hide-left');
-    }
+    if (leftOpen()) shellEl.classList.add('hide-left');
+    else openLeft();
     syncDrawerButtons();
   });
   edgeRightBtn.addEventListener('click', () => {
-    shellEl.classList.toggle('hide-right');
+    if (rightOpen()) shellEl.classList.add('hide-right');
+    else openRight();
     syncDrawerButtons();
   });
   labBtn.addEventListener('click', () => {
-    shellEl.classList.remove('perform-mode', 'hide-left');
+    openLeft();
     syncDrawerButtons();
   });
   performBtn.addEventListener('click', () => {
     shellEl.classList.add('perform-mode');
+    if (isCompact()) shellEl.classList.add('hide-right');
     syncDrawerButtons();
   });
+
+  // Tapping the dimmed stage behind an open sheet closes it instead of striking the instrument.
+  viewportEl.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (!isCompact() || (!leftOpen() && !rightOpen())) return;
+      const target = ev.target as HTMLElement;
+      if (target.closest('.ff-edge-tab, .ff-hud-actions')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeSheets();
+    },
+    { capture: true }
+  );
+
+  const applyCompact = (compact: boolean) => {
+    shellEl.classList.toggle('is-compact', compact);
+    if (compact) {
+      // Start with the instrument visible; panels open on demand.
+      shellEl.classList.add('perform-mode', 'hide-right');
+    } else {
+      shellEl.classList.remove('perform-mode', 'hide-left', 'hide-right');
+    }
+    keyboard.setCompact(compact);
+    syncDrawerButtons();
+  };
 
   const modeHead = document.getElementById('mode-head-label')!;
   const allModesBtn = document.getElementById('all-modes-btn')!;
@@ -417,6 +463,8 @@ async function bootstrap(): Promise<void> {
     onNoteOff: (note) => bridge.noteOff(note)
   });
   keyboard.setOctaveLabel(document.getElementById('oct-range-label')!);
+  applyCompact(compactMql.matches);
+  compactMql.addEventListener('change', (ev) => applyCompact(ev.matches));
 
   let presets: FactoryPresetItem[] = [];
   let activeSpec: InstrumentSpecJson;

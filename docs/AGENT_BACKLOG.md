@@ -38,8 +38,9 @@ Each ticket is self-contained with exact target files and verification criteria.
     - *Scope*: Serialize `InstrumentSpecJson + SynthParamsJson` into base64 URL hash and `.ffpreset` JSON import/export.
     - *Verify*: Round-trip serialization test in Web UI & JUCE state restore.
 11. **FF-11: iOS AUv3 + Multi-Touch Velocity/Pressure Calibration**
-    - *Scope*: Build `plugin-ios` Xcode preset, wire `AVAudioSession` low-latency buffer + `UITouch.force` velocity mapping in `PluginEditor`.
-    - *Verify*: `xcodebuild` archive succeeds for iOS Simulator / Device.
+    - *Status*: Build foundation done (`plugin-ios-sim` preset, `verify_plugin_ios.sh`, CI job, iOS editor sizing, `config/platform.ts`, compact phone layout IOS-1). See `docs/IOS.md`.
+    - *Remaining scope*: Phone polish (IOS-1b), `AVAudioSession` low-latency buffer (IOS-2), touch velocity/pressure mapping (IOS-3), AUv3 view sizing in hosts (IOS-4).
+    - *Verify*: `./tools/agent-harness/verify_plugin_ios.sh` passes; app launches in the iOS Simulator and plays a note.
 12. **FF-12: Automated PluginVal & AU Validation CI Workflow**
     - *Scope*: Add GitHub Actions / local script running `verify_all.sh`, `auval -v aumu FmFg FmLb`, and `pluginval` on `FormantForge.vst3`.
     - *Verify*: Exit code 0 across all formats.

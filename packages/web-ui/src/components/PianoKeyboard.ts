@@ -16,6 +16,8 @@ export class PianoKeyboard {
   private container: HTMLElement;
   private cb: KeyboardCallbacks;
   private baseOctave = 3; // C3 = MIDI 48
+  /** Full octaves shown before the trailing C–G fifth (2 on desktop, 1 on phones). */
+  private numOctaves = 2;
   private keyEls = new Map<number, HTMLElement>();
   private noteRefCounts = new Map<number, number>();
   private pointerNotes = new Map<number, number>();
@@ -40,9 +42,19 @@ export class PianoKeyboard {
     this.updateOctaveLabel();
   }
 
+  /** Compact (phone) layout shows one octave + a fifth so keys stay finger-sized. */
+  setCompact(compact: boolean): void {
+    const span = compact ? 1 : 2;
+    if (span === this.numOctaves) return;
+    this.releaseAll();
+    this.numOctaves = span;
+    this.render();
+    this.updateOctaveLabel();
+  }
+
   private updateOctaveLabel(): void {
     if (this.octaveLabelEl) {
-      this.octaveLabelEl.textContent = `C${this.baseOctave}–G${this.baseOctave + 2}`;
+      this.octaveLabelEl.textContent = `C${this.baseOctave}–G${this.baseOctave + this.numOctaves}`;
     }
   }
 
@@ -51,8 +63,7 @@ export class PianoKeyboard {
     this.keyEls.clear();
 
     const startMidi = (this.baseOctave + 1) * 12; // C3 = 48
-    const numOctaves = 2;
-    const whiteCount = numOctaves * 7 + 5; // Up to G5
+    const whiteCount = this.numOctaves * 7 + 5; // Up to G of the last octave
 
     const whiteNotes: number[] = [];
     for (let i = 0; i < whiteCount; i++) {

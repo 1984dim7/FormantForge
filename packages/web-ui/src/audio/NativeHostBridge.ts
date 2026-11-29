@@ -7,6 +7,7 @@ import {
   SynthParamsJson,
   VisualTelemetryFrame
 } from '../protocol/BridgeProtocol';
+import { HostPlatform } from '../config/platform';
 
 declare global {
   interface Window {
@@ -38,6 +39,15 @@ export class NativeHostBridge implements FormantBridge {
   private solvedCb: ((bundle: SolvedMeshBundle) => void) | null = null;
   private pendingInitResolve: ((res: { presets: FactoryPresetItem[]; audioReady: boolean }) => void) | null = null;
   private pendingSolveResolve: ((bundle: SolvedMeshBundle) => void) | null = null;
+
+  /** Desktop hosts can resize their window; on iOS the system owns the size, so this stays undefined. */
+  readonly requestWindowSize?: (width: number, height: number) => void;
+
+  constructor(hostPlatform: HostPlatform) {
+    if (hostPlatform !== 'ios') {
+      this.requestWindowSize = (width, height) => this.sendToHost('resize-window', { width, height });
+    }
+  }
 
   private sendToHost(type: string, payload: unknown): void {
     if (window.__JUCE__?.backend) {
@@ -149,10 +159,6 @@ export class NativeHostBridge implements FormantBridge {
 
   allNotesOff(): void {
     this.sendToHost('all-notes-off', {});
-  }
-
-  requestWindowSize(width: number, height: number): void {
-    this.sendToHost('resize-window', { width, height });
   }
 
   onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void {

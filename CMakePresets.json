@@ -62,7 +62,7 @@
     },
     {
       "name": "plugin-ios",
-      "displayName": "JUCE 8 iOS Standalone + AUv3 (Xcode)",
+      "displayName": "JUCE 8 iOS Standalone + AUv3 (Xcode, device)",
       "generator": "Xcode",
       "binaryDir": "${sourceDir}/build/plugin-ios",
       "cacheVariables": {
@@ -71,7 +71,17 @@
         "FORMANT_BUILD_TESTS": "OFF",
         "FORMANT_BUILD_ANALYZER": "OFF",
         "FORMANT_BUILD_WASM": "OFF",
-        "FORMANT_BUILD_PLUGIN": "ON"
+        "FORMANT_BUILD_PLUGIN": "ON",
+        "CMAKE_OSX_SYSROOT": "iphoneos"
+      }
+    },
+    {
+      "name": "plugin-ios-sim",
+      "displayName": "JUCE 8 iOS Standalone + AUv3 (Xcode, Simulator)",
+      "inherits": "plugin-ios",
+      "binaryDir": "${sourceDir}/build/plugin-ios-sim",
+      "cacheVariables": {
+        "CMAKE_OSX_SYSROOT": "iphonesimulator"
       }
     }
   ],
@@ -79,7 +89,9 @@
     { "name": "core-release", "configurePreset": "core-release" },
     { "name": "core-debug", "configurePreset": "core-debug" },
     { "name": "wasm-release", "configurePreset": "wasm-release" },
-    { "name": "plugin-macos", "configurePreset": "plugin-macos" }
+    { "name": "plugin-macos", "configurePreset": "plugin-macos" },
+    { "name": "plugin-ios", "configurePreset": "plugin-ios", "configuration": "Release" },
+    { "name": "plugin-ios-sim", "configurePreset": "plugin-ios-sim", "configuration": "Debug" }
   ],
   "testPresets": [
     {

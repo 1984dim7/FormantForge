@@ -40,9 +40,16 @@ FormantForgeEditor::FormantForgeEditor(FormantForgeProcessor& processor)
           [this](const juce::String& path) { return provideResource(path); })) {
     loadBundledWebAssets();
 
+#if JUCE_IOS
+    // iOS: the host (Standalone window or AUv3 view controller) owns the size.
+    // Desktop resize limits (min 820 pt wide) would push the UI off a phone screen.
+    setResizable(false, false);
+    setSize(1024, 768);
+#else
     setResizable(true, true);
     setResizeLimits(820, 540, 2560, 1600);
     setSize(1160, 720);
+#endif
 
     addAndMakeVisible(webView_);
     webView_.goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
@@ -117,6 +124,13 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
     if (type == "init-request") {
         auto* respPayload = new juce::DynamicObject();
         respPayload->setProperty("presets", processor_.getFactoryPresetsVar());
+#if JUCE_IOS
+        respPayload->setProperty("hostPlatform", "ios");
+#else
+        respPayload->setProperty("hostPlatform", "desktop");
+#endif
+        respPayload->setProperty("wrapperType",
+            juce::AudioProcessor::getWrapperTypeDescription(processor_.wrapperType));
 
         auto* env = new juce::DynamicObject();
         env->setProperty("type", "init-response");
@@ -163,9 +177,11 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
     } else if (type == "all-notes-off") {
         processor_.getAudioEngine().allNotesOff();
     } else if (type == "resize-window") {
+#if !JUCE_IOS // window size is fixed by iOS
         const int w = std::clamp(static_cast<int>(payload["width"]), 820, 2560);
         const int h = std::clamp(static_cast<int>(payload["height"]), 540, 1600);
         setSize(w, h);
+#endif
     }
 }
 

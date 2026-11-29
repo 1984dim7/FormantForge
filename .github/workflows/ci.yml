@@ -37,6 +37,23 @@ jobs:
       - name: Build and verify VST3 / AU / Standalone
         run: ./tools/agent-harness/verify_plugin_macos.sh
 
+  plugin-ios:
+    runs-on: macos-15
+    needs: core-and-wasm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install build tools
+        run: brew install cmake
+      - name: Build Web UI dist for embedded WKWebView
+        run: |
+          npm --prefix packages/web-ui ci || npm --prefix packages/web-ui install
+          npm --prefix packages/web-ui run build
+      - name: Build and verify iOS Standalone + AUv3 (Simulator, unsigned)
+        run: ./tools/agent-harness/verify_plugin_ios.sh
+
   plugin-windows:
     runs-on: windows-latest
     steps:

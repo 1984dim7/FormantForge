@@ -498,6 +498,10 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 /* 3D Viewport Center Stage */
 .ff-viewport-stage {
+  /* Pin to the centre column: when drawers are display:none (<=760px) auto-placement
+     would otherwise drop the stage into the 0px left column. */
+  grid-column: 2;
+  grid-row: 2;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -534,10 +538,13 @@ input[type="range"]::-webkit-slider-thumb:hover {
   transition: color 0.14s, border-color 0.14s, background 0.14s;
 }
 
-.ff-edge-tab:hover {
-  color: var(--wave-cyan);
-  border-color: var(--wave-cyan);
-  background: rgba(17, 25, 41, 0.96);
+@media (hover: hover) {
+  /* touch screens would otherwise keep the hover glow after a tap */
+  .ff-edge-tab:hover {
+    color: var(--wave-cyan);
+    border-color: var(--wave-cyan);
+    background: rgba(17, 25, 41, 0.96);
+  }
 }
 
 .ff-edge-tab-left {
@@ -966,13 +973,121 @@ input[type="range"]::-webkit-slider-thumb:hover {
   }
 }
 
-@media (max-width: 760px) {
-  .ff-shell {
-    grid-template-columns: 0px minmax(0, 1fr) 0px;
-  }
-  .ff-drawer {
-    display: none;
-  }
+/* ---------------------------------------------------------------------------
+   Compact layout (phones: <=760px wide or <=500px tall). `.is-compact` is set by
+   main.ts from one matchMedia query so CSS and JS never disagree.
+   The stage spans the full width; drawers slide over it as sheets.
+   --------------------------------------------------------------------------- */
+.ff-shell.is-compact {
+  --sheet-w: min(88vw, 360px);
+  position: relative;
+  grid-template-rows: 44px minmax(0, 1fr) 150px 26px;
+  /* every hide-/perform- variant collapses to a single column here */
+  grid-template-columns: 0px minmax(0, 1fr) 0px !important;
+}
+
+/* Top bar: icon-only brand, no category strip (the library select covers it). */
+.ff-shell.is-compact .ff-topbar { padding: 0 8px; gap: 6px; }
+.ff-shell.is-compact .ff-topbar-left { gap: 6px; }
+.ff-shell.is-compact .ff-wordmark,
+.ff-shell.is-compact .ff-cat-strip { display: none; }
+.ff-shell.is-compact .ff-topbar-center { flex: 1 1 auto; min-width: 0; }
+.ff-shell.is-compact .ff-library { flex: 1 1 auto; min-width: 0; max-width: none; }
+.ff-shell.is-compact .ff-mode-btn { padding: 5px 10px; }
+
+/* Drawers -> slide-over sheets pinned to the stage row. */
+.ff-shell.is-compact .ff-drawer {
+  position: absolute;
+  /* explicit end lines: an abspos item's `auto` end would extend to the shell edge */
+  grid-row: 2 / 3;
+  grid-column: 1 / -1;
+  top: 0;
+  bottom: 0;
+  width: var(--sheet-w);
+  z-index: 7;
+  padding: 10px 13px calc(16px + env(safe-area-inset-bottom));
+  opacity: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  box-shadow: 0 0 28px rgba(0, 0, 0, 0.6);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+}
+.ff-shell.is-compact .ff-drawer-left { left: 0; }
+.ff-shell.is-compact .ff-drawer-right { right: 0; }
+
+.ff-shell.is-compact.perform-mode .ff-drawer-left,
+.ff-shell.is-compact.hide-left .ff-drawer-left,
+.ff-shell.is-compact.hide-right .ff-drawer-right {
+  visibility: hidden;
+  box-shadow: none;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.22s;
+}
+.ff-shell.is-compact.perform-mode .ff-drawer-left,
+.ff-shell.is-compact.hide-left .ff-drawer-left { transform: translateX(-100%); }
+.ff-shell.is-compact.hide-right .ff-drawer-right { transform: translateX(100%); }
+
+/* Dim the stage while a sheet is open (tap closes it, see main.ts). */
+.ff-shell.is-compact .ff-viewport-stage::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: rgba(3, 6, 10, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.ff-shell.is-compact:not(.perform-mode):not(.hide-left) .ff-viewport-stage::after,
+.ff-shell.is-compact:not(.hide-right) .ff-viewport-stage::after { opacity: 1; }
+
+/* Edge handles: finger-sized, and they ride along the open sheet's edge. */
+.ff-shell.is-compact .ff-edge-tab {
+  width: 26px;
+  height: 64px;
+  font-size: 14px;
+  transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), right 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ff-shell.is-compact:not(.perform-mode):not(.hide-left) .ff-edge-tab-left { left: var(--sheet-w); }
+.ff-shell.is-compact:not(.hide-right) .ff-edge-tab-right { right: var(--sheet-w); }
+
+.ff-shell.is-compact .ff-hud-overlay { max-width: calc(100% - 96px); }
+/* The right sheet covers the HUD buttons' corner. */
+.ff-shell.is-compact:not(.hide-right) .ff-hud-actions { visibility: hidden; }
+
+/* Bottom dock: full-width keyboard; the spectrum strip is a desktop/iPad luxury. */
+.ff-shell.is-compact .ff-bottom-dock { grid-template-columns: minmax(0, 1fr); }
+.ff-shell.is-compact .ff-spectrum-panel { display: none; }
+.ff-shell.is-compact .ff-keyboard-panel { padding: 6px 8px; }
+.ff-shell.is-compact .ff-kb-toolbar {
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ff-shell.is-compact .ff-kb-toolbar::-webkit-scrollbar { display: none; }
+.ff-shell.is-compact .ff-kb-toolbar > div { flex-shrink: 0; }
+.ff-shell.is-compact .ff-kb-toolbar .ff-btn { min-height: 30px; }
+.ff-shell.is-compact #oct-range-label { white-space: nowrap; }
+
+.ff-shell.is-compact .ff-footerbar { padding: 0 10px; }
+.ff-shell.is-compact .ff-footer-brand { display: none; }
+
+/* Phone landscape: height is the scarce axis. */
+@media (max-height: 500px) {
+  .ff-shell.is-compact { grid-template-rows: 40px minmax(0, 1fr) 118px 0px; }
+  .ff-shell.is-compact .ff-footerbar { display: none; }
+}
+
+/* iOS / iPadOS (JUCE Standalone + AUv3 WKWebView). Set by config/platform.ts. */
+html[data-platform="ios"] {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+html[data-platform="ios"] #app {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 [hidden] { display: none !important; }
