@@ -33,12 +33,16 @@ APP_SRC="$ART_DIR/Standalone/FormantForge.app"
 cp -R "$VST3_SRC" "$STAGE_DIR/vst3/"
 cp -R "$AU_SRC" "$STAGE_DIR/au/"
 cp -R "$APP_SRC" "$STAGE_DIR/app/"
+xattr -cr "$STAGE_DIR/vst3" "$STAGE_DIR/au" "$STAGE_DIR/app"
 
 if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
   echo "=== Signing bundles with $DEVELOPER_ID_APP ==="
   codesign --force --deep --options runtime --timestamp --sign "$DEVELOPER_ID_APP" "$STAGE_DIR/vst3/FormantForge.vst3"
   codesign --force --deep --options runtime --timestamp --sign "$DEVELOPER_ID_APP" "$STAGE_DIR/au/FormantForge.component"
   codesign --force --deep --options runtime --timestamp --sign "$DEVELOPER_ID_APP" "$STAGE_DIR/app/FormantForge.app"
+  codesign --verify --deep --strict "$STAGE_DIR/vst3/FormantForge.vst3"
+  codesign --verify --deep --strict "$STAGE_DIR/au/FormantForge.component"
+  codesign --verify --deep --strict "$STAGE_DIR/app/FormantForge.app"
 fi
 
 echo "=== [2/4] Build Component Packages ==="
@@ -50,7 +54,7 @@ build_component_pkg() {
   local plist="$STAGE_DIR/${id}.plist"
   pkgbuild --analyze --root "$root_dir" "$plist"
   /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$plist" 2>/dev/null || true
-  pkgbuild --root "$root_dir" --component-plist "$plist" --identifier "$id" --version "$VERSION" \
+  COPYFILE_DISABLE=1 pkgbuild --root "$root_dir" --component-plist "$plist" --identifier "$id" --version "$VERSION" \
     --install-location "$install_loc" "$out_pkg"
 }
 
@@ -81,10 +85,18 @@ EOF
 
 OUT_PKG="$OUT_DIR/FormantForge-$VERSION-macOS.pkg"
 if [[ -n "${DEVELOPER_ID_INSTALLER:-}" ]]; then
-  productbuild --distribution "$DIST_XML" --package-path "$STAGE_DIR" --sign "$DEVELOPER_ID_INSTALLER" "$OUT_PKG"
+  COPYFILE_DISABLE=1 productbuild --distribution "$DIST_XML" --package-path "$STAGE_DIR" --sign "$DEVELOPER_ID_INSTALLER" "$OUT_PKG"
 else
-  productbuild --distribution "$DIST_XML" --package-path "$STAGE_DIR" "$OUT_PKG"
+  COPYFILE_DISABLE=1 productbuild --distribution "$DIST_XML" --package-path "$STAGE_DIR" "$OUT_PKG"
 fi
 
-echo "=== [4/4] Installer Built ==="
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  echo "=== [4/5] Notarize & Staple Installer ==="
+  xcrun notarytool submit "$OUT_PKG" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$OUT_PKG"
+  xcrun stapler validate "$OUT_PKG"
+fi
+
+echo "=== Installer Built & Verified ==="
+pkgutil --check-signature "$OUT_PKG" || true
 ls -lh "$OUT_PKG"
