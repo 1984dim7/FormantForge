@@ -1,0 +1,140 @@
+export interface InstrumentSpecJson {
+  presetId: number;
+  bodyType: number;
+  boundary: number;
+  lengthM: number;
+  widthM: number;
+  thicknessM: number;
+  archHeightM: number;
+  undercutDepth: number;
+  waistCurve?: number;
+  edgeTaperRatio?: number;
+  micDistanceRatio?: number;
+  micAngleDeg?: number;
+  micHeightRatio?: number;
+  ribCount: number;
+  ribStiffnessScale: number;
+  ribHeightM: number;
+  materialId: number;
+  youngsModulusGPa: number;
+  anisotropyRatio: number;
+  poissonRatio: number;
+  densityKgM3: number;
+  rayleighAlpha: number;
+  grainAngleDeg: number;
+  cavityEnabled: boolean;
+  soundholeRadiusM: number;
+  stringsEnabled: boolean;
+  bridgeU: number;
+  bridgeV: number;
+}
+
+export interface SynthParamsJson {
+  excitation: number;
+  pitchTracked: boolean;
+  strikeU: number;
+  strikeV: number;
+  hammerHardness: number;
+  dampingScale: number;
+  brightness: number;
+  stringMix: number;
+  inharmonicity: number;
+  unisonDetune: number;
+  nonlinearity: number;
+  stereoWidth: number;
+  masterGain: number;
+  rollRate: number;
+}
+
+export interface FactoryPresetItem {
+  id: number;
+  slug: string;
+  name: string;
+  spec: InstrumentSpecJson;
+  synth: SynthParamsJson;
+}
+
+export interface SolvedMeshBundle {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  triIndices: Uint32Array;
+  ribSegments: Float32Array;
+  stringSegments: Float32Array;
+  modeShapes: Float32Array;
+  visModeCount: number;
+  vertexCount: number;
+  dspF32: Float32Array;
+  dspU16: Uint16Array;
+  numModes: number;
+  numVertices: number;
+  numSpatialSlots: number;
+  bridgeSlot: number;
+  meanFreqHz: number;
+  solveTimeMs: number;
+  dofCount: number;
+  femModeCount: number;
+  tailModeCount: number;
+  helmholtzFreqHz: number;
+  modeFreqs: Float32Array;
+  materialColor: number[];
+  materialMetallic: number;
+  materialRoughness: number;
+  materialId?: number;
+  bodyType?: number;
+  presetName?: string;
+  error?: string;
+}
+
+export interface VisualTelemetryFrame {
+  modeEnergy: Float32Array;
+  activeModeCount: number;
+  lastStrikeVertex: number;
+  strikeFlash: number;
+  peakLevel: number;
+}
+
+export const PARAM_ID_MAP: Record<keyof SynthParamsJson, number> = {
+  excitation: 0,
+  strikeU: 1,
+  strikeV: 2,
+  hammerHardness: 3,
+  dampingScale: 4,
+  brightness: 5,
+  stringMix: 6,
+  inharmonicity: 7,
+  unisonDetune: 8,
+  nonlinearity: 9,
+  stereoWidth: 10,
+  masterGain: 11,
+  pitchTracked: 12,
+  rollRate: 13
+};
+
+export interface FormantBridge {
+  readonly backendKind: 'browser-wasm' | 'native-host';
+  init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean }>;
+  unlockAudio(): Promise<boolean>;
+  solveSpec(spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
+  solveCustomMesh(bytes: Uint8Array, filename: string, spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
+  setParam(key: keyof SynthParamsJson, value: number | boolean): void;
+  applyAllParams(synth: SynthParamsJson): void;
+  noteOn(midiNote: number, velocity: number, vertexId?: number): void;
+  noteOff(midiNote: number): void;
+  strikeVertex(vertexId: number, velocity: number, midiNote?: number): void;
+  setSustain(down: boolean): void;
+  allNotesOff(): void;
+  requestWindowSize?(width: number, height: number): void;
+  onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void;
+  onSolvedFromHost?(cb: (bundle: SolvedMeshBundle) => void): void;
+  /** Browser-only stereo recorder. Absent on native hosts. */
+  readonly canRecord?: boolean;
+  startRecording?(): Promise<boolean>;
+  stopRecording?(): { blob: Blob; seconds: number; sampleRate: number } | null;
+}
+
+export interface InstrumentManifestEntry {
+  file: string;
+  slug: string;
+  name: string;
+}

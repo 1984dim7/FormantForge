@@ -1,0 +1,18 @@
+# Build artifacts & dependencies
+build/
+.deps_cache/
+dist-installer/
+legacy_proto/build/
+
+# Node / Web UI build outputs
+packages/web-ui/node_modules/
+packages/web-ui/dist/
+
+# macOS / IDE / OS files
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+*.xcuserstate
+xcuserdata/

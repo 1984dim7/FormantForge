@@ -1,0 +1,91 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "core-release",
+      "displayName": "Core C++20 Engine + Tests + Analyzer (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/core-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "FORMANT_BUILD_TESTS": "ON",
+        "FORMANT_BUILD_ANALYZER": "ON",
+        "FORMANT_BUILD_WASM": "OFF",
+        "FORMANT_BUILD_PLUGIN": "OFF"
+      }
+    },
+    {
+      "name": "core-debug",
+      "displayName": "Core C++20 Engine + Tests (Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/core-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "FORMANT_BUILD_TESTS": "ON",
+        "FORMANT_BUILD_ANALYZER": "ON",
+        "FORMANT_BUILD_WASM": "OFF",
+        "FORMANT_BUILD_PLUGIN": "OFF"
+      }
+    },
+    {
+      "name": "wasm-release",
+      "displayName": "Emscripten WASM Targets (FEM Worker + Standalone AudioWorklet)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/wasm-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "FORMANT_BUILD_TESTS": "OFF",
+        "FORMANT_BUILD_ANALYZER": "OFF",
+        "FORMANT_BUILD_WASM": "ON",
+        "FORMANT_BUILD_PLUGIN": "OFF"
+      }
+    },
+    {
+      "name": "plugin-macos",
+      "displayName": "JUCE 8 macOS VST3 + AU + Standalone",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/plugin-macos",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "FORMANT_BUILD_TESTS": "OFF",
+        "FORMANT_BUILD_ANALYZER": "OFF",
+        "FORMANT_BUILD_WASM": "OFF",
+        "FORMANT_BUILD_PLUGIN": "ON",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "12.0"
+      }
+    },
+    {
+      "name": "plugin-ios",
+      "displayName": "JUCE 8 iOS Standalone + AUv3 (Xcode)",
+      "generator": "Xcode",
+      "binaryDir": "${sourceDir}/build/plugin-ios",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "FORMANT_BUILD_TESTS": "OFF",
+        "FORMANT_BUILD_ANALYZER": "OFF",
+        "FORMANT_BUILD_WASM": "OFF",
+        "FORMANT_BUILD_PLUGIN": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "core-release", "configurePreset": "core-release" },
+    { "name": "core-debug", "configurePreset": "core-debug" },
+    { "name": "wasm-release", "configurePreset": "wasm-release" },
+    { "name": "plugin-macos", "configurePreset": "plugin-macos" }
+  ],
+  "testPresets": [
+    {
+      "name": "core-release",
+      "configurePreset": "core-release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

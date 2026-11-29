@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "instruments": [
+    {
+      "file": "24k_gold_glockenspiel.ffinst.json",
+      "slug": "24k-gold-glockenspiel",
+      "name": "24K Pure Gold Glockenspiel"
+    },
+    {
+      "file": "cello_spruce_bassbar.ffinst.json",
+      "slug": "spruce-cello",
+      "name": "Spruce Cello (Bass Bar + f-hole Helmholtz)"
+    },
+    {
+      "file": "classical_nylon_guitar.ffinst.json",
+      "slug": "classical-nylon-guitar",
+      "name": "Classical Rosewood & Cedar Guitar"
+    },
+    {
+      "file": "cremona_spruce_violin.ffinst.json",
+      "slug": "cremona-spruce-violin",
+      "name": "Cremona Spruce Violin Plate"
+    },
+    {
+      "file": "cryo_ice_harp_soundboard.ffinst.json",
+      "slug": "cryo-ice-harp",
+      "name": "Liquid-Nitrogen (77 K) Ice Harp Soundboard"
+    },
+    {
+      "file": "diamond_cathedral_chime.ffinst.json",
+      "slug": "diamond-cathedral-chime",
+      "name": "Single-Crystal Diamond Chime"
+    },
+    {
+      "file": "dreadnought_acoustic_guitar.ffinst.json",
+      "slug": "dreadnought-acoustic-guitar",
+      "name": "Dreadnought Spruce Acoustic Guitar"
+    },
+    {
+      "file": "gold_resonator_guitar.ffinst.json",
+      "slug": "gold-resonator-guitar",
+      "name": "24K Gold Exotic Resonator Guitar"
+    },
+    {
+      "file": "grenadilla_clarinet.ffinst.json",
+      "slug": "grenadilla-clarinet",
+      "name": "Grenadilla Blackwood Clarinet"
+    },
+    {
+      "file": "grenadilla_oboe.ffinst.json",
+      "slug": "grenadilla-oboe",
+      "name": "Grenadilla Oboe / English Horn Bore"
+    },
+    {
+      "file": "obsidian_concert_flute.ffinst.json",
+      "slug": "obsidian-concert-flute",
+      "name": "Volcanic Obsidian Concert Flute"
+    },
+    {
+      "file": "obsidian_concert_violin.ffinst.json",
+      "slug": "obsidian-concert-violin",
+      "name": "Volcanic Obsidian Concert Violin"
+    },
+    {
+      "file": "rosewood_concert_marimba.ffinst.json",
+      "slug": "rosewood-concert-marimba",
+      "name": "Rosewood Concert Marimba Bar + Resonator"
+    },
+    {
+      "file": "sapphire_tubular_bell.ffinst.json",
+      "slug": "sapphire-tubular-bell",
+      "name": "Single-Crystal Sapphire Tubular Bell"
+    },
+    {
+      "file": "sterling_silver_concert_flute.ffinst.json",
+      "slug": "sterling-silver-flute",
+      "name": "92.5% Sterling Silver Concert Flute"
+    },
+    {
+      "file": "titanium_tongue_drum.ffinst.json",
+      "slug": "titanium-tongue-drum",
+      "name": "Titanium Grade 5 Zen Tongue Drum"
+    }
+  ]
+}

@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>FormantForge Studio</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #111826;
+    --panel-border: #1e2a3d;
+    --accent: #38e8d6;
+    --accent-dim: rgba(56, 232, 214, 0.16);
+    --gold: #f5b953;
+    --text: #e4ecf7;
+    --muted: #7f92ad;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
+    font-size: 12px; overflow: hidden;
+  }
+  .app {
+    display: grid;
+    grid-template-rows: 46px 1fr 164px;
+    grid-template-columns: 280px 1fr 280px;
+    height: 100vh; width: 100vw;
+  }
+  .topbar {
+    grid-column: 1 / 4;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px;
+    background: linear-gradient(90deg, #0e1522 0%, #111c2e 50%, #0e1522 100%);
+    border-bottom: 1px solid var(--panel-border);
+  }
+  .brand {
+    display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; letter-spacing: 0.4px;
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 12px var(--accent);
+  }
+  .preset-bar { display: flex; gap: 6px; align-items: center; }
+  .btn {
+    background: #182336; color: var(--text); border: 1px solid #283852;
+    border-radius: 6px; padding: 5px 10px; font-size: 11px; cursor: pointer;
+    transition: all 0.12s;
+  }
+  .btn:hover { border-color: var(--accent); color: #fff; background: #1e2d45; }
+  .btn.active { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
+  .btn.gold { border-color: rgba(245, 185, 83, 0.5); color: var(--gold); }
+  .btn.gold:hover { background: rgba(245, 185, 83, 0.14); border-color: var(--gold); }
+
+  .panel {
+    background: var(--panel); padding: 12px 14px; overflow-y: auto;
+    border-right: 1px solid var(--panel-border);
+  }
+  .panel.right { border-right: none; border-left: 1px solid var(--panel-border); }
+  .section-title {
+    font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--accent); margin: 10px 0 8px 0;
+  }
+  .section-title:first-child { margin-top: 2px; }
+  .row { margin-bottom: 9px; }
+  .row-head { display: flex; justify-content: space-between; margin-bottom: 3px; color: var(--muted); font-size: 11px; }
+  .row-head span.val { color: var(--text); font-variant-numeric: tabular-nums; }
+  select {
+    width: 100%; background: #0d1320; color: var(--text);
+    border: 1px solid #26364f; border-radius: 6px; padding: 6px 8px; font-size: 12px;
+  }
+  input[type="range"] {
+    width: 100%; accent-color: var(--accent); cursor: pointer; height: 4px;
+  }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 8px; background: #0d1320; border: 1px solid #223047; border-radius: 6px;
+    margin-bottom: 8px;
+  }
+
+  .viewport-wrap {
+    position: relative; background: radial-gradient(circle at 50% 45%, #132135 0%, #090d14 78%);
+    overflow: hidden;
+  }
+  #view3d { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .hud-top-left {
+    position: absolute; top: 12px; left: 14px; pointer-events: none;
+    background: rgba(10, 15, 24, 0.72); border: 1px solid rgba(56, 232, 214, 0.24);
+    border-radius: 8px; padding: 8px 11px; backdrop-filter: blur(6px);
+    font-size: 11px; line-height: 1.55; color: var(--muted);
+  }
+  .hud-top-left strong { color: var(--accent); font-weight: 600; }
+  .hud-hint {
+    position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+    pointer-events: none; background: rgba(10, 15, 24, 0.7);
+    border: 1px solid #22324a; border-radius: 14px; padding: 4px 12px;
+    font-size: 11px; color: var(--muted);
+  }
+  .solving-badge {
+    position: absolute; top: 12px; right: 14px; display: none;
+    background: rgba(245, 185, 83, 0.16); border: 1px solid var(--gold); color: var(--gold);
+    border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600;
+  }
+
+  .bottom-dock {
+    grid-column: 1 / 4;
+    display: grid; grid-template-columns: 360px 1fr;
+    background: #0d131f; border-top: 1px solid var(--panel-border);
+  }
+  .spec-box {
+    padding: 8px 12px; border-right: 1px solid var(--panel-border);
+    display: flex; flex-direction: column;
+  }
+  .spec-title { font-size: 10px; text-transform: uppercase; letter-spacing: 0.9px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; }
+  #specCanvas { width: 100%; flex: 1; background: #080c14; border-radius: 6px; border: 1px solid #1b2638; }
+
+  .keyboard-wrap {
+    padding: 10px 14px; display: flex; flex-direction: column; justify-content: center;
+  }
+  .keyboard {
+    position: relative; height: 118px; width: 100%; display: flex;
+  }
+  .key-white {
+    flex: 1; background: linear-gradient(180deg, #e9eff8 0%, #cfd9e8 100%);
+    border: 1px solid #283548; border-radius: 0 0 6px 6px;
+    position: relative; cursor: pointer; display: flex; align-items: flex-end; justify-content: center;
+    padding-bottom: 6px; color: #415169; font-size: 10px; font-weight: 600;
+  }
+  .key-white.down { background: linear-gradient(180deg, #6ef7e9 0%, #27c8b8 100%); color: #051317; }
+  .key-black {
+    position: absolute; top: 0; width: 4.1%; height: 64%;
+    background: linear-gradient(180deg, #1d2636 0%, #0b0f17 100%);
+    border: 1px solid #04060a; border-radius: 0 0 5px 5px; z-index: 5; cursor: pointer;
+  }
+  .key-black.down { background: linear-gradient(180deg, #38e8d6 0%, #158c82 100%); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <span>FormantForge Studio</span>
+      <span style="color:var(--muted);font-weight:400;font-size:11px;">3D FEM Modal &amp; String-Body Physical Synthesizer</span>
+    </div>
+    <div class="preset-bar">
+      <button class="btn active" onclick="loadPreset('bell', this)">Bronze Bell</button>
+      <button class="btn" onclick="loadPreset('marimba', this)">Rosewood Marimba</button>
+      <button class="btn" onclick="loadPreset('piano', this)">Spruce Piano</button>
+      <button class="btn" onclick="loadPreset('glass', this)">Crystal Bowl (Bow)</button>
+      <button class="btn" onclick="loadPreset('plate', this)">Steel Plate</button>
+      <button class="btn" onclick="loadPreset('box', this)">Resonant Box</button>
+      <button class="btn gold" onclick="postMsg({cmd:'openObj'})">Load .OBJ/.STL</button>
+      <button class="btn gold" onclick="postMsg({cmd:'exportWav'})">Export WAV</button>
+    </div>
+  </div>
+
+  <!-- Left Panel: Phase 1 FEM Geometry & Material -->
+  <div class="panel">
+    <div class="section-title">Phase 1 · 3D Geometry &amp; FEM</div>
+    <div class="row">
+      <div class="row-head"><span>3D Shape</span></div>
+      <select id="shape" onchange="sendGeom()">
+        <option value="0">Bar / Marimba Key</option>
+        <option value="1">Plate / Soundboard</option>
+        <option value="2" selected>Bell / Singing Bowl</option>
+        <option value="3">Tube / Chime</option>
+        <option value="4">Hollow Resonant Box</option>
+      </select>
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Material (E, ν, ρ, Anisotropy)</span></div>
+      <select id="material" onchange="sendGeom()">
+        <option value="0" selected>Bell Bronze (110 GPa)</option>
+        <option value="1">Aluminum 6061 (69 GPa)</option>
+        <option value="2">Cast Steel (205 GPa)</option>
+        <option value="3">Sitka Spruce — Wood Grain</option>
+        <option value="4">Honduras Rosewood — Wood Grain</option>
+        <option value="5">Crystal Glass (68 GPa)</option>
+        <option value="6">Porcelain Ceramic (75 GPa)</option>
+      </select>
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Boundary Condition</span></div>
+      <select id="boundary" onchange="sendGeom()">
+        <option value="0">Free-Free (Suspended)</option>
+        <option value="1" selected>Cantilever / Crown Fixed</option>
+        <option value="2">Clamped Rim</option>
+        <option value="3">Two Ends Supported</option>
+      </select>
+    </div>
+
+    <div class="section-title">Dimensions (SI Meters)</div>
+    <div class="row">
+      <div class="row-head"><span>Length / Diameter</span><span class="val" id="vLen">0.24 m</span></div>
+      <input type="range" id="length" min="0.10" max="0.80" step="0.01" value="0.24" oninput="updLabel('vLen',this.value+' m')" onchange="sendGeom()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Width / Height</span><span class="val" id="vWid">0.22 m</span></div>
+      <input type="range" id="width" min="0.03" max="0.60" step="0.01" value="0.22" oninput="updLabel('vWid',this.value+' m')" onchange="sendGeom()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Thickness / Wall</span><span class="val" id="vThk">0.014 m</span></div>
+      <input type="range" id="thickness" min="0.004" max="0.035" step="0.001" value="0.014" oninput="updLabel('vThk',this.value+' m')" onchange="sendGeom()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Arch Undercut / Flare</span><span class="val" id="vArch">0.42</span></div>
+      <input type="range" id="arch" min="0.0" max="0.65" step="0.01" value="0.42" oninput="updLabel('vArch',this.value)" onchange="sendGeom()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>FEM Mesh Resolution</span></div>
+      <select id="resolution" onchange="sendGeom()">
+        <option value="0">Fast (~30 ms)</option>
+        <option value="1" selected>Balanced (~100 ms)</option>
+        <option value="2">High (~400 ms)</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- Center 3D Interactive Viewport -->
+  <div class="viewport-wrap">
+    <canvas id="view3d"></canvas>
+    <div class="hud-top-left" id="hudStats">
+      <div><strong>FEM Solver</strong>: initializing...</div>
+    </div>
+    <div class="solving-badge" id="solvingBadge">Solving FEM Eigenmodes...</div>
+    <div class="hud-hint">Click 3D surface to strike at exact point · Drag to orbit · Scroll to zoom · Keys Z–M / Q–U to play</div>
+  </div>
+
+  <!-- Right Panel: Phase 2 Real-Time DSP -->
+  <div class="panel right">
+    <div class="section-title">Phase 2 · Exciter &amp; Modal DSP</div>
+    <div class="row">
+      <div class="row-head"><span>Excitation Model</span></div>
+      <select id="excitation" onchange="sendSynth()">
+        <option value="0" selected>Hertz Nonlinear Hammer</option>
+        <option value="1">Sharp Pluck Release</option>
+        <option value="2">Stick-Slip Friction Bow</option>
+      </select>
+    </div>
+    <div class="toggle-row">
+      <span>Pitch-Tracked Keyboard</span>
+      <input type="checkbox" id="pitchTracked" checked onchange="sendSynth()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Hammer Hardness</span><span class="val" id="vHard">0.68</span></div>
+      <input type="range" id="hardness" min="0.0" max="1.0" step="0.01" value="0.68" oninput="updLabel('vHard',this.value); sendSynth()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Rayleigh Damping</span><span class="val" id="vDamp">0.80x</span></div>
+      <input type="range" id="damping" min="0.15" max="3.0" step="0.05" value="0.80" oninput="updLabel('vDamp',this.value+'x'); sendSynth()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Brightness Tilt</span><span class="val" id="vBright">0.55</span></div>
+      <input type="range" id="brightness" min="0.0" max="1.0" step="0.01" value="0.55" oninput="updLabel('vBright',this.value); sendSynth()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Nonlinear Shimmer</span><span class="val" id="vNonlin">0.20</span></div>
+      <input type="range" id="nonlinearity" min="0.0" max="1.0" step="0.01" value="0.20" oninput="updLabel('vNonlin',this.value); sendSynth()">
+    </div>
+
+    <div class="section-title">1D String ↔ 3D Body Coupling</div>
+    <div class="row">
+      <div class="row-head"><span>String Coupling Mix</span><span class="val" id="vStrMix">0.00</span></div>
+      <input type="range" id="stringMix" min="0.0" max="1.0" step="0.01" value="0.00" oninput="updLabel('vStrMix',this.value); sendSynth()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>String Inharmonicity</span><span class="val" id="vInharm">0.28</span></div>
+      <input type="range" id="inharmonicity" min="0.0" max="1.0" step="0.01" value="0.28" oninput="updLabel('vInharm',this.value); sendSynth()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Unison Detune</span><span class="val" id="vUni">0.22</span></div>
+      <input type="range" id="unison" min="0.0" max="1.0" step="0.01" value="0.22" oninput="updLabel('vUni',this.value); sendSynth()">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Master Gain</span><span class="val" id="vGain">0.82</span></div>
+      <input type="range" id="gain" min="0.0" max="1.4" step="0.02" value="0.82" oninput="updLabel('vGain',this.value); sendSynth()">
+    </div>
+  </div>
+
+  <!-- Bottom Dock: Modal Spectrum + Piano Keyboard -->
+  <div class="bottom-dock">
+    <div class="spec-box">
+      <div class="spec-title">
+        <span>Modal Eigenfrequency Spectrum (PAT Radiated)</span>
+        <span id="specFund" style="color:var(--accent);">f₁ = -- Hz</span>
+      </div>
+      <canvas id="specCanvas"></canvas>
+    </div>
+    <div class="keyboard-wrap">
+      <div class="keyboard" id="keyboard"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+function postMsg(obj) {
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ff) {
+    window.webkit.messageHandlers.ff.postMessage(obj);
+  }
+}
+function updLabel(id, text) { document.getElementById(id).textContent = text; }
+
+let modelData = null;
+let liveAmps = [];
+let lastStrikeVert = -1;
+let strikeFlash = 0;
+
+// Camera orbit state
+let yaw = 0.65, pitch = 0.42, zoom = 3.2;
+let dragging = false, dragMoved = false, lastX = 0, lastY = 0;
+let projectedVerts = [];
+
+const canvas = document.getElementById('view3d');
+const ctx = canvas.getContext('2d');
+const specCanvas = document.getElementById('specCanvas');
+const specCtx = specCanvas.getContext('2d');
+
+function resizeCanvases() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * dpr;
+  canvas.height = canvas.clientHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  specCanvas.width = specCanvas.clientWidth * dpr;
+  specCanvas.height = specCanvas.clientHeight * dpr;
+  specCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawSpectrum();
+}
+window.addEventListener('resize', resizeCanvases);
+resizeCanvases();
+
+window.onModelReady = function(data) {
+  modelData = data;
+  document.getElementById('solvingBadge').style.display = 'none';
+  document.getElementById('hudStats').innerHTML =
+    `<div><strong>FEM Solved</strong>: ${data.solveMs.toFixed(1)} ms · ${data.numTets} tets · ${data.freeDof} DOF</div>` +
+    `<div><strong>Audible Modes</strong>: ${data.modes.length} · <strong>f₁</strong>: ${data.fundamentalHz.toFixed(1)} Hz</div>`;
+  document.getElementById('specFund').textContent = `f₁ = ${data.fundamentalHz.toFixed(1)} Hz`;
+  drawSpectrum();
+};
+
+window.onVisualFrame = function(amps, strikeVid, flash) {
+  liveAmps = amps;
+  lastStrikeVert = strikeVid;
+  strikeFlash = flash;
+};
+
+function sendGeom() {
+  document.getElementById('solvingBadge').style.display = 'block';
+  postMsg({
+    cmd: 'setGeometry',
+    shape: parseInt(document.getElementById('shape').value),
+    material: parseInt(document.getElementById('material').value),
+    boundary: parseInt(document.getElementById('boundary').value),
+    length: parseFloat(document.getElementById('length').value),
+    width: parseFloat(document.getElementById('width').value),
+    thickness: parseFloat(document.getElementById('thickness').value),
+    arch: parseFloat(document.getElementById('arch').value),
+    resolution: parseInt(document.getElementById('resolution').value)
+  });
+}
+
+function sendSynth() {
+  postMsg({
+    cmd: 'setSynth',
+    excitation: parseInt(document.getElementById('excitation').value),
+    pitchTracked: document.getElementById('pitchTracked').checked,
+    hardness: parseFloat(document.getElementById('hardness').value),
+    damping: parseFloat(document.getElementById('damping').value),
+    brightness: parseFloat(document.getElementById('brightness').value),
+    stringMix: parseFloat(document.getElementById('stringMix').value),
+    inharmonicity: parseFloat(document.getElementById('inharmonicity').value),
+    unison: parseFloat(document.getElementById('unison').value),
+    nonlinearity: parseFloat(document.getElementById('nonlinearity').value),
+    gain: parseFloat(document.getElementById('gain').value)
+  });
+}
+
+function loadPreset(name, btnEl) {
+  document.querySelectorAll('.preset-bar .btn').forEach(b => b.classList.remove('active'));
+  if (btnEl) btnEl.classList.add('active');
+  const set = (id, v, lblId, suffix='') => {
+    document.getElementById(id).value = v;
+    if (lblId) updLabel(lblId, v + suffix);
+  };
+  if (name === 'bell') {
+    set('shape', 2); set('material', 0); set('boundary', 1);
+    set('length', 0.24, 'vLen', ' m'); set('width', 0.22, 'vWid', ' m');
+    set('thickness', 0.014, 'vThk', ' m'); set('arch', 0.42, 'vArch');
+    set('excitation', 0); set('hardness', 0.72, 'vHard'); set('damping', 0.70, 'vDamp', 'x');
+    set('brightness', 0.58, 'vBright'); set('stringMix', 0.00, 'vStrMix'); set('nonlinearity', 0.22, 'vNonlin');
+  } else if (name === 'marimba') {
+    set('shape', 0); set('material', 4); set('boundary', 0);
+    set('length', 0.34, 'vLen', ' m'); set('width', 0.06, 'vWid', ' m');
+    set('thickness', 0.020, 'vThk', ' m'); set('arch', 0.44, 'vArch');
+    set('excitation', 0); set('hardness', 0.28, 'vHard'); set('damping', 0.95, 'vDamp', 'x');
+    set('brightness', 0.44, 'vBright'); set('stringMix', 0.00, 'vStrMix'); set('nonlinearity', 0.05, 'vNonlin');
+  } else if (name === 'piano') {
+    set('shape', 1); set('material', 3); set('boundary', 2);
+    set('length', 0.65, 'vLen', ' m'); set('width', 0.48, 'vWid', ' m');
+    set('thickness', 0.010, 'vThk', ' m'); set('arch', 0.0, 'vArch');
+    set('excitation', 0); set('hardness', 0.58, 'vHard'); set('damping', 0.85, 'vDamp', 'x');
+    set('brightness', 0.55, 'vBright'); set('stringMix', 0.84, 'vStrMix'); set('nonlinearity', 0.12, 'vNonlin');
+  } else if (name === 'glass') {
+    set('shape', 2); set('material', 5); set('boundary', 1);
+    set('length', 0.19, 'vLen', ' m'); set('width', 0.14, 'vWid', ' m');
+    set('thickness', 0.009, 'vThk', ' m'); set('arch', 0.15, 'vArch');
+    set('excitation', 2); set('hardness', 0.45, 'vHard'); set('damping', 0.55, 'vDamp', 'x');
+    set('brightness', 0.50, 'vBright'); set('stringMix', 0.00, 'vStrMix'); set('nonlinearity', 0.10, 'vNonlin');
+  } else if (name === 'plate') {
+    set('shape', 1); set('material', 2); set('boundary', 0);
+    set('length', 0.38, 'vLen', ' m'); set('width', 0.30, 'vWid', ' m');
+    set('thickness', 0.008, 'vThk', ' m'); set('arch', 0.0, 'vArch');
+    set('excitation', 0); set('hardness', 0.82, 'vHard'); set('damping', 0.78, 'vDamp', 'x');
+    set('brightness', 0.66, 'vBright'); set('stringMix', 0.00, 'vStrMix'); set('nonlinearity', 0.30, 'vNonlin');
+  } else if (name === 'box') {
+    set('shape', 4); set('material', 3); set('boundary', 0);
+    set('length', 0.38, 'vLen', ' m'); set('width', 0.28, 'vWid', ' m');
+    set('thickness', 0.012, 'vThk', ' m'); set('arch', 0.0, 'vArch');
+    set('excitation', 1); set('hardness', 0.60, 'vHard'); set('damping', 0.90, 'vDamp', 'x');
+    set('brightness', 0.52, 'vBright'); set('stringMix', 0.55, 'vStrMix'); set('nonlinearity', 0.08, 'vNonlin');
+  }
+  sendSynth();
+  sendGeom();
+}
+
+function drawSpectrum() {
+  const w = specCanvas.clientWidth, h = specCanvas.clientHeight;
+  specCtx.clearRect(0, 0, w, h);
+  if (!modelData || !modelData.modes.length) return;
+
+  const modes = modelData.modes;
+  const minLog = Math.log10(40), maxLog = Math.log10(16000);
+  specCtx.strokeStyle = '#182436';
+  specCtx.lineWidth = 1;
+  [100, 500, 1000, 4000, 10000].forEach(f => {
+    const x = ((Math.log10(f) - minLog) / (maxLog - minLog)) * w;
+    specCtx.beginPath(); specCtx.moveTo(x, 0); specCtx.lineTo(x, h); specCtx.stroke();
+  });
+
+  modes.forEach((m, i) => {
+    if (m.f < 40 || m.f > 16000) return;
+    const x = ((Math.log10(m.f) - minLog) / (maxLog - minLog)) * w;
+    const liveBoost = (i < liveAmps.length) ? Math.min(Math.abs(liveAmps[i]) * 2.5, 1.0) : 0;
+    const barH = Math.max(4, (0.2 + 0.8 * m.r) * (h - 14));
+    specCtx.fillStyle = liveBoost > 0.05 ? `rgba(56, 232, 214, ${0.55 + 0.45 * liveBoost})` : 'rgba(56, 232, 214, 0.42)';
+    specCtx.fillRect(x - 1.5, h - barH, 3, barH);
+  });
+}
+
+// 3D Software Renderer with Live Modal Displacement & Click-to-Strike
+function render3D() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+
+  if (!modelData) {
+    requestAnimationFrame(render3D);
+    return;
+  }
+
+  const verts = modelData.verts;
+  const tris = modelData.tris;
+  const shapes = modelData.modeShapes || [];
+  const nVerts = verts.length / 3;
+
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const fov = Math.min(w, h) * 0.92;
+
+  projectedVerts = new Array(nVerts);
+  const dispMag = new Float32Array(nVerts);
+
+  for (let i = 0; i < nVerts; ++i) {
+    let x = verts[i * 3 + 0];
+    let y = verts[i * 3 + 1];
+    let z = verts[i * 3 + 2];
+
+    // Superpose live physical eigenmode displacements!
+    let dx = 0, dy = 0, dz = 0;
+    for (let m = 0; m < shapes.length && m < liveAmps.length; ++m) {
+      const a = liveAmps[m] * 0.35;
+      if (Math.abs(a) < 1e-4) continue;
+      dx += shapes[m][i * 3 + 0] * a;
+      dy += shapes[m][i * 3 + 1] * a;
+      dz += shapes[m][i * 3 + 2] * a;
+    }
+    x += dx; y += dy; z += dz;
+    dispMag[i] = Math.min(Math.sqrt(dx * dx + dy * dy + dz * dz) * 14.0, 1.0);
+
+    // Rotate (yaw around Z, pitch around X)
+    const rx = x * cy - y * sy;
+    const ry = x * sy + y * cy;
+    const rz = z;
+
+    const ry2 = ry * cp - rz * sp;
+    const rz2 = ry * sp + rz * cp;
+
+    const camZ = zoom + ry2;
+    const scale = fov / Math.max(camZ, 0.3);
+    projectedVerts[i] = {
+      sx: w * 0.5 + rx * scale,
+      sy: h * 0.5 - rz2 * scale,
+      z: camZ,
+      x3: rx, y3: ry2, z3: rz2
+    };
+  }
+
+  // Painter's algorithm Z-sort triangles
+  const drawList = [];
+  for (let t = 0; t < tris.length; t += 3) {
+    const a = tris[t], b = tris[t + 1], c = tris[t + 2];
+    const pa = projectedVerts[a], pb = projectedVerts[b], pc = projectedVerts[c];
+    const avgZ = (pa.z + pb.z + pc.z) / 3;
+
+    // Face normal in camera space for diffuse shading
+    const ux = pb.x3 - pa.x3, uy = pb.y3 - pa.y3, uz = pb.z3 - pa.z3;
+    const vx = pc.x3 - pa.x3, vy = pc.y3 - pa.y3, vz = pc.z3 - pa.z3;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    const light = Math.max(0.15, Math.abs((nx * 0.35 - ny * 0.55 + nz * 0.75) / nLen));
+    const glow = (dispMag[a] + dispMag[b] + dispMag[c]) / 3;
+
+    drawList.push({ a, b, c, avgZ, light, glow });
+  }
+  drawList.sort((p, q) => q.avgZ - p.avgZ);
+
+  for (let i = 0; i < drawList.length; ++i) {
+    const tri = drawList[i];
+    const pa = projectedVerts[tri.a], pb = projectedVerts[tri.b], pc = projectedVerts[tri.c];
+
+    const r = Math.floor(24 + 34 * tri.light + 30 * tri.glow);
+    const g = Math.floor(55 + 95 * tri.light + 120 * tri.glow);
+    const b = Math.floor(82 + 105 * tri.light + 95 * tri.glow);
+
+    ctx.beginPath();
+    ctx.moveTo(pa.sx, pa.sy);
+    ctx.lineTo(pb.sx, pb.sy);
+    ctx.lineTo(pc.sx, pc.sy);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(${r},${g},${b},0.86)`;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(56,232,214,${0.16 + 0.45 * tri.glow})`;
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
+  }
+
+  // Draw glowing impact point on struck vertex
+  if (lastStrikeVert >= 0 && lastStrikeVert < projectedVerts.length && strikeFlash > 0.02) {
+    const p = projectedVerts[lastStrikeVert];
+    const rad = 6 + (1 - strikeFlash) * 28;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, rad, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(56, 232, 214, ${strikeFlash})`;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, 5, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(245, 185, 83, ${strikeFlash})`;
+    ctx.fill();
+  }
+
+  drawSpectrum();
+  requestAnimationFrame(render3D);
+}
+requestAnimationFrame(render3D);
+
+// Mouse orbit & exact 3D surface click-to-strike
+canvas.addEventListener('mousedown', e => {
+  dragging = true; dragMoved = false; lastX = e.clientX; lastY = e.clientY;
+});
+window.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
+  yaw += dx * 0.008;
+  pitch = Math.max(-1.45, Math.min(1.45, pitch + dy * 0.008));
+  lastX = e.clientX; lastY = e.clientY;
+});
+window.addEventListener('mouseup', e => {
+  if (!dragging) return;
+  dragging = false;
+  if (!dragMoved && modelData && projectedVerts.length) {
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    // Find front-most vertex near click point
+    let bestVid = -1, bestScore = 1e9;
+    for (let i = 0; i < projectedVerts.length; ++i) {
+      const p = projectedVerts[i];
+      const d = Math.hypot(p.sx - mx, p.sy - my);
+      if (d < 42) {
+        const score = d + p.z * 4.0;
+        if (score < bestScore) { bestScore = score; bestVid = i; }
+      }
+    }
+    if (bestVid >= 0) {
+      const tracked = document.getElementById('pitchTracked').checked;
+      postMsg({ cmd: 'strikeVertex', vertex: bestVid, velocity: 0.90, midi: tracked ? 60 : -1 });
+    }
+  }
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoom = Math.max(1.4, Math.min(7.5, zoom + e.deltaY * 0.002));
+}, { passive: false });
+
+// Build 2-octave interactive piano keyboard (C3 = 48 .. C5 = 72)
+const kb = document.getElementById('keyboard');
+const whiteNotes = [48,50,52,53,55,57,59,60,62,64,65,67,69,71,72];
+const whiteNames = ['C3','D3','E3','F3','G3','A3','B3','C4','D4','E4','F4','G4','A4','B4','C5'];
+const blackDefs = [
+  {midi:49, pos:0.72}, {midi:51, pos:1.72}, {midi:54, pos:3.72}, {midi:56, pos:4.72}, {midi:58, pos:5.72},
+  {midi:61, pos:7.72}, {midi:63, pos:8.72}, {midi:66, pos:10.72}, {midi:68, pos:11.72}, {midi:70, pos:12.72}
+];
+const keyEls = {};
+
+whiteNotes.forEach((midi, idx) => {
+  const el = document.createElement('div');
+  el.className = 'key-white';
+  el.textContent = whiteNames[idx];
+  el.addEventListener('mousedown', () => triggerNote(midi, true));
+  el.addEventListener('mouseup', () => triggerNote(midi, false));
+  el.addEventListener('mouseleave', () => triggerNote(midi, false));
+  kb.appendChild(el);
+  keyEls[midi] = el;
+});
+blackDefs.forEach(b => {
+  const el = document.createElement('div');
+  el.className = 'key-black';
+  el.style.left = ((b.pos / whiteNotes.length) * 100) + '%';
+  el.addEventListener('mousedown', e => { e.stopPropagation(); triggerNote(b.midi, true); });
+  el.addEventListener('mouseup', () => triggerNote(b.midi, false));
+  el.addEventListener('mouseleave', () => triggerNote(b.midi, false));
+  kb.appendChild(el);
+  keyEls[b.midi] = el;
+});
+
+const activeKeys = new Set();
+function triggerNote(midi, down) {
+  if (down) {
+    if (activeKeys.has(midi)) return;
+    activeKeys.add(midi);
+    if (keyEls[midi]) keyEls[midi].classList.add('down');
+    postMsg({ cmd: 'noteOn', midi: midi, velocity: 0.85 });
+  } else {
+    if (!activeKeys.has(midi)) return;
+    activeKeys.delete(midi);
+    if (keyEls[midi]) keyEls[midi].classList.remove('down');
+    postMsg({ cmd: 'noteOff', midi: midi });
+  }
+}
+
+const keyMap = {
+  'z':48,'s':49,'x':50,'d':51,'c':52,'v':53,'g':54,'b':55,'h':56,'n':57,'j':58,'m':59,
+  'q':60,'2':61,'w':62,'3':63,'e':64,'r':65,'5':66,'t':67,'6':68,'y':69,'7':70,'u':71,'i':72
+};
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const m = keyMap[e.key.toLowerCase()];
+  if (m !== undefined) triggerNote(m, true);
+});
+window.addEventListener('keyup', e => {
+  const m = keyMap[e.key.toLowerCase()];
+  if (m !== undefined) triggerNote(m, false);
+});
+</script>
+</body>
+</html>

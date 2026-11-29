@@ -1,0 +1,203 @@
+#pragma once
+
+#include "Exciter.hpp"
+#include "ModalBank.hpp"
+#include "WaveguideBore.hpp"
+#include "WaveguideString.hpp"
+#include "formant/common/SpscQueue.hpp"
+#include "formant/fem/SparseFemSolver.hpp"
+#include "formant/schema/InstrumentSpec.hpp"
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+
+namespace ff::dsp {
+
+constexpr int kMaxVoices = 12;
+constexpr int kNumBankSlots = 3;
+constexpr int kVisualModeCount = 64;
+// MIDI channel slots for MPE expression: 0 = global (all channels), 1..16 = per-note channels.
+constexpr int kNumExprChannels = 17;
+
+struct VisualTelemetry {
+    std::array<float, kVisualModeCount> modeEnergy{};
+    int activeModeCount = 0;
+    int lastStrikeVertex = 0;
+    float strikeFlash = 0.0f;
+    float peakLevel = 0.0f;
+    int activeVoices = 0;
+};
+
+// Converts an immutable FEM ModalSnapshot + MeshData into a fixed-size ModalBankData.
+// Called on non-RT worker thread only.
+void packModalBankData(const MeshData& mesh,
+                       const ModalSnapshot& snapshot,
+                       const InstrumentSpec& spec,
+                       ModalBankData& outBank);
+
+class AudioEngine {
+public:
+    AudioEngine();
+    ~AudioEngine() = default;
+
+    AudioEngine(const AudioEngine&) = delete;
+    AudioEngine& operator=(const AudioEngine&) = delete;
+
+    void prepare(double sampleRate) noexcept;
+
+    // Non-RT thread: packs snapshot into an idle slot and publishes index atomically.
+    void loadModalSnapshot(const MeshData& mesh,
+                           const ModalSnapshot& snapshot,
+                           const InstrumentSpec& spec) noexcept;
+
+    // Non-RT thread: directly writes into idle slot (useful for WASM binary transfer).
+    ModalBankData& acquireStagingSlot() noexcept;
+    void commitStagingSlot() noexcept;
+
+    // Thread-safe parameter updates (lock-free via atomic shadow + queue or atomic array).
+    void setSynthParams(const SynthParams& params) noexcept;
+    SynthParams getSynthParams() const noexcept;
+
+    // Lock-free MIDI & 3D strike triggers (safe from UI, JUCE message thread, or audio thread).
+    // midiChannel: 0 = channel-agnostic (legacy), 1..16 = MPE per-note channel. noteOff with
+    // midiChannel 0 releases every voice playing midiNote.
+    void noteOn(int midiNote, float velocity, int explicitVertexId = -1, int midiChannel = 0) noexcept;
+    void noteOff(int midiNote, int midiChannel = 0) noexcept;
+    void strikeVertex(int vertexId, float velocity, int midiNote = -1) noexcept;
+    void setSustainPedal(bool down) noexcept;
+    void setPitchBend(float semitones) noexcept;
+    void allNotesOff() noexcept;
+
+    // MPE per-note expression (SPSC event queue, zero allocation). midiChannel 0 applies to every
+    // voice; 1..16 targets only voices started on that channel (channel value overrides channel 0).
+    // Pressure drives Bow / AirJet / SingleReed amplitude, slide (CC74) moves the excitation
+    // position along the body (U coordinate), pitch bend (semitones, +-48) retunes the voice live.
+    void setChannelPressure(int midiChannel, float pressure01) noexcept;
+    void setChannelSlide(int midiChannel, float slide01) noexcept;
+    void setChannelPitchBend(int midiChannel, float semitones) noexcept;
+
+    // Real-time audio callback: 100% lock-free and zero heap allocation.
+    void processBlock(float* outL, float* outR, int numFrames) noexcept;
+
+    // Lock-free 60fps UI visual telemetry reader.
+    void readVisualTelemetry(VisualTelemetry& out) const noexcept;
+
+    double getSampleRate() const noexcept { return sampleRate_; }
+
+    // Diagnostics / test hooks (call from the audio thread or while audio is stopped).
+    // Loop energy of stringA+stringB for the first active voice playing midiNote (0 if none).
+    float voiceStringEnergy(int midiNote) const noexcept;
+    // Zeroes string/modal/exciter state of a voice but keeps it held (silent, undamped).
+    void silenceVoice(int midiNote) noexcept;
+    float getSharedBridgeVelocity() const noexcept { return sharedBridgeVel_; }
+
+private:
+    struct Voice {
+        bool active = false;
+        bool held = false;
+        bool sustained = false;
+        int midiNote = 60;
+        int strikeVertex = -1;
+        float velocity = 0.0f;
+        uint64_t age = 0;
+        float pitchScale = 1.0f;
+        float energy = 0.0f;
+        float bowEnv = 0.0f;
+        float breathEnv = 0.0f;
+        // MPE per-note expression state.
+        int midiChannel = 0;
+        bool latched = false; // released: per-channel expression frozen at note-off values
+        float latchPressure = -1.0f, latchSlide = -1.0f, latchBend = 0.0f;
+        float pressureTarget = 1.0f, pressureSm = 1.0f;
+        float bendTarget = 0.0f, bendSm = 0.0f;
+        float modalBend = 0.0f;   // bend currently baked into modal cosRot/sinRot
+        float appliedBend = 0.0f; // bend currently baked into waveguide delays
+        float slideU = -1.0f;     // quantised strike U override (<0 = use SynthParams::strikeU)
+        float pluckRemaining = 0.0f;
+        float pluckDecay = 0.9f;
+        uint32_t noiseRng = 0x13572468u;
+        // Held tremolo roll (rollRate > 3 Hz): time to next re-trigger and alternating hand.
+        float rollTimer = 0.0f;
+        uint8_t rollHand = 0;
+
+        HammerExciter hammer;
+        WaveguideString stringA;
+        WaveguideString stringB;
+        WaveguideBore bore;
+        VoiceModalBank modal;
+
+        int bankSlotIndex = 0;
+
+        // Bridge-velocity weights for the first kBridgeModes modal slots.
+        std::array<float, 8> bridgeW{};
+        float ownBridge = 0.0f; // persisted own bridge contribution (previous block end)
+    };
+
+    enum class EventType : uint8_t {
+        NoteOn = 0,
+        NoteOff = 1,
+        StrikeVertex = 2,
+        Sustain = 3,
+        PitchBend = 4,
+        AllNotesOff = 5,
+        ChannelPressure = 6,
+        ChannelSlide = 7,
+        ChannelPitchBend = 8
+    };
+
+    struct Event {
+        EventType type = EventType::NoteOn;
+        int a = 0;
+        int b = -1;
+        float value = 0.0f;
+        int channel = 0;
+    };
+
+    void drainEvents() noexcept;
+    void handleNoteOn(int midiNote, float velocity, int explicitVertexId, bool forceFixedPitch,
+                      int midiChannel = 0) noexcept;
+    void handleNoteOff(int midiNote, int midiChannel) noexcept;
+    void resetExpression() noexcept;
+    void resolveExpression(const Voice& v, float& pressure, float& slide, float& bend) const noexcept;
+    void applyModalBend(Voice& v, float semitones) noexcept;
+    void retuneWaveguides(Voice& v) noexcept;
+    static float quantiseSlide(float slide01) noexcept;
+    void configureVoiceBank(Voice& v, const ModalBankData& bank, const SynthParams& p, double targetFreq) noexcept;
+
+    double sampleRate_ = 48000.0;
+    uint64_t voiceCounter_ = 0;
+    bool sustainDown_ = false;
+    float pitchBendSemitones_ = 0.0f;
+    std::array<float, kNumExprChannels> chanPressure_{}; // <0 = unset
+    std::array<float, kNumExprChannels> chanSlide_{};    // <0 = unset
+    std::array<float, kNumExprChannels> chanBend_{};     // semitones
+    float dcInL_ = 0.0f, dcOutL_ = 0.0f;
+    float dcInR_ = 0.0f, dcOutR_ = 0.0f;
+
+    // Previous-sample tanh-bounded sum of top-8-mode bridge velocities over all active voices.
+    float sharedBridgeVel_ = 0.0f;
+
+    // Triple-buffered ModalBankData slots allocated once in constructor.
+    std::array<std::unique_ptr<ModalBankData>, kNumBankSlots> bankSlots_;
+    std::atomic<int> publishedBankSlot_{0};
+    int currentAudioSlot_ = 0;
+    int stagingSlot_ = 1;
+    int crossfadeRemaining_ = 0;
+    int crossfadeTotal_ = 480;
+
+    // Lock-free parameter double-buffer (seq-lock style or atomic-index swap)
+    std::array<SynthParams, 2> paramBuffers_{};
+    std::atomic<int> publishedParamIdx_{0};
+
+    SpscQueue<Event, 1024> eventQueue_;
+    std::array<Voice, kMaxVoices> voices_{};
+
+    // Lock-free visual telemetry double-buffer
+    std::array<VisualTelemetry, 2> visBuffers_{};
+    std::atomic<int> visPublishedIdx_{0};
+    int lastStrikeVertex_ = 0;
+    float strikeFlash_ = 0.0f;
+};
+
+} // namespace ff::dsp

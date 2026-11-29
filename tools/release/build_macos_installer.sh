@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+
+FAST_LOCAL=0
+if [[ "${1:-}" == "--fast-local" ]]; then
+  FAST_LOCAL=1
+fi
+
+VERSION="2.0.0"
+OUT_DIR="$ROOT_DIR/dist-installer"
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/formantforge-pkg.XXXXXX")"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+mkdir -p "$OUT_DIR" "$STAGE_DIR/vst3" "$STAGE_DIR/au" "$STAGE_DIR/app"
+
+echo "=== [1/4] Build Web UI & Plugin Binaries ==="
+npm --prefix packages/web-ui run build
+
+if [[ "$FAST_LOCAL" == "1" ]]; then
+  cmake --preset plugin-macos
+else
+  cmake --preset plugin-macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+fi
+cmake --build build/plugin-macos --config Release -j
+
+ART_DIR="build/plugin-macos/packages/plugin-juce/FormantForgePlugin_artefacts/Release"
+VST3_SRC="$ART_DIR/VST3/FormantForge.vst3"
+AU_SRC="$ART_DIR/AU/FormantForge.component"
+APP_SRC="$ART_DIR/Standalone/FormantForge.app"
+
+cp -R "$VST3_SRC" "$STAGE_DIR/vst3/"
+cp -R "$AU_SRC" "$STAGE_DIR/au/"
+cp -R "$APP_SRC" "$STAGE_DIR/app/"
+
+if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
+  echo "=== Signing bundles with $DEVELOPER_ID_APP ==="
+  codesign --force --deep --options runtime --timestamp --sign "$DEVELOPER_ID_APP" "$STAGE_DIR/vst3/FormantForge.vst3"
+  codesign --force --deep --options runtime --timestamp --sign "$DEVELOPER_ID_APP" "$STAGE_DIR/au/FormantForge.component"
+  codesign --force --deep --options runtime --timestamp --sign "$DEVELOPER_ID_APP" "$STAGE_DIR/app/FormantForge.app"
+fi
+
+echo "=== [2/4] Build Component Packages ==="
+build_component_pkg() {
+  local root_dir="$1"
+  local id="$2"
+  local install_loc="$3"
+  local out_pkg="$4"
+  local plist="$STAGE_DIR/${id}.plist"
+  pkgbuild --analyze --root "$root_dir" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$plist" 2>/dev/null || true
+  pkgbuild --root "$root_dir" --component-plist "$plist" --identifier "$id" --version "$VERSION" \
+    --install-location "$install_loc" "$out_pkg"
+}
+
+build_component_pkg "$STAGE_DIR/vst3" "com.altviewaudio.formantforge.vst3" "/Library/Audio/Plug-Ins/VST3" "$STAGE_DIR/FormantForge-VST3.pkg"
+build_component_pkg "$STAGE_DIR/au" "com.altviewaudio.formantforge.au" "/Library/Audio/Plug-Ins/Components" "$STAGE_DIR/FormantForge-AU.pkg"
+build_component_pkg "$STAGE_DIR/app" "com.altviewaudio.formantforge.app" "/Applications" "$STAGE_DIR/FormantForge-App.pkg"
+
+echo "=== [3/4] Build Product Installer (.pkg) ==="
+DIST_XML="$STAGE_DIR/distribution.xml"
+cat > "$DIST_XML" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="1">
+  <title>FormantForge $VERSION — Altview Audio</title>
+  <options customize="always" require-scripts="false"/>
+  <choices-outline>
+    <line choice="vst3"/>
+    <line choice="au"/>
+    <line choice="app"/>
+  </choices-outline>
+  <choice id="vst3" title="FormantForge VST3 Plugin"><pkg-ref id="com.altviewaudio.formantforge.vst3"/></choice>
+  <choice id="au" title="FormantForge Audio Unit (AUv2)"><pkg-ref id="com.altviewaudio.formantforge.au"/></choice>
+  <choice id="app" title="FormantForge Standalone Studio"><pkg-ref id="com.altviewaudio.formantforge.app"/></choice>
+  <pkg-ref id="com.altviewaudio.formantforge.vst3" version="$VERSION">FormantForge-VST3.pkg</pkg-ref>
+  <pkg-ref id="com.altviewaudio.formantforge.au" version="$VERSION">FormantForge-AU.pkg</pkg-ref>
+  <pkg-ref id="com.altviewaudio.formantforge.app" version="$VERSION">FormantForge-App.pkg</pkg-ref>
+</installer-gui-script>
+EOF
+
+OUT_PKG="$OUT_DIR/FormantForge-$VERSION-macOS.pkg"
+if [[ -n "${DEVELOPER_ID_INSTALLER:-}" ]]; then
+  productbuild --distribution "$DIST_XML" --package-path "$STAGE_DIR" --sign "$DEVELOPER_ID_INSTALLER" "$OUT_PKG"
+else
+  productbuild --distribution "$DIST_XML" --package-path "$STAGE_DIR" "$OUT_PKG"
+fi
+
+echo "=== [4/4] Installer Built ==="
+ls -lh "$OUT_PKG"

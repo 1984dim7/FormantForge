@@ -1,0 +1,55 @@
+name: FormantForge CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  core-and-wasm:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install build tools
+        run: brew install cmake ninja emscripten
+      - name: Install Web UI dependencies
+        run: npm --prefix packages/web-ui ci || npm --prefix packages/web-ui install
+      - name: Run full multi-agent harness
+        run: ./tools/agent-harness/verify_all.sh
+
+  plugin-macos:
+    runs-on: macos-15
+    needs: core-and-wasm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install build tools
+        run: brew install cmake ninja
+      - name: Build Web UI dist for embedded WebView
+        run: |
+          npm --prefix packages/web-ui ci || npm --prefix packages/web-ui install
+          npm --prefix packages/web-ui run build
+      - name: Build and verify VST3 / AU / Standalone
+        run: ./tools/agent-harness/verify_plugin_macos.sh
+
+  plugin-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build Web UI dist
+        run: |
+          npm --prefix packages/web-ui install
+          npm --prefix packages/web-ui run build
+      - name: Configure & Build Windows VST3 / Standalone
+        run: |
+          cmake -S . -B build/plugin-win -DFORMANT_BUILD_TESTS=ON -DFORMANT_BUILD_PLUGIN=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/plugin-win --config Release --parallel
+          ctest --test-dir build/plugin-win -C Release --output-on-failure

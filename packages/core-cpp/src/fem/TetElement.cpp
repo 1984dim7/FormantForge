@@ -1,0 +1,137 @@
+#include "formant/fem/TetElement.hpp"
+#include "formant/common/Types.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace ff {
+
+namespace {
+
+double invert3x3(const double m[3][3], double inv[3][3]) {
+    double det = m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2])
+               - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+               + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (std::abs(det) < 1e-22) return 0.0;
+    double invDet = 1.0 / det;
+    inv[0][0] =  (m[1][1] * m[2][2] - m[2][1] * m[1][2]) * invDet;
+    inv[0][1] = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]) * invDet;
+    inv[0][2] =  (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * invDet;
+    inv[1][0] = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]) * invDet;
+    inv[1][1] =  (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * invDet;
+    inv[1][2] = -(m[0][0] * m[1][2] - m[1][0] * m[0][2]) * invDet;
+    inv[2][0] =  (m[1][0] * m[2][1] - m[2][0] * m[1][1]) * invDet;
+    inv[2][1] = -(m[0][0] * m[2][1] - m[2][0] * m[0][1]) * invDet;
+    inv[2][2] =  (m[0][0] * m[1][1] - m[1][0] * m[0][1]) * invDet;
+    return det;
+}
+
+} // namespace
+
+std::array<std::array<double, 6>, 6> buildOrthotropicElasticity(const MaterialParams& mat) {
+    double E = std::max(mat.youngsModulusPa, 1e6);
+    double nu = std::clamp(mat.poissonRatio, 0.05, 0.45);
+    double ratio = std::clamp(mat.transverseRatio, 0.03, 1.0);
+
+    double c0 = E / ((1.0 + nu) * (1.0 - 2.0 * nu));
+    double lame1 = c0 * nu;
+    double lame2 = 0.5 * E / (1.0 + nu);
+
+    double dIso[6][6] = {
+        {lame1 + 2.0 * lame2, lame1,               lame1,               0,     0,     0},
+        {lame1,               lame1 + 2.0 * lame2, lame1,               0,     0,     0},
+        {lame1,               lame1,               lame1 + 2.0 * lame2, 0,     0,     0},
+        {0,                   0,                   0,                   lame2, 0,     0},
+        {0,                   0,                   0,                   0,     lame2, 0},
+        {0,                   0,                   0,                   0,     0,     lame2}
+    };
+
+    double sT = std::sqrt(ratio);
+    double sS = std::pow(ratio, 0.25);
+    double S[6] = {1.0, sT, sT, sS, std::sqrt(ratio), sS};
+
+    std::array<std::array<double, 6>, 6> D{};
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 6; ++j) {
+            D[i][j] = S[i] * dIso[i][j] * S[j];
+        }
+    }
+    return D;
+}
+
+void assembleTetElement(const Vec3 p[4],
+                        const std::array<std::array<double, 6>, 6>& D,
+                        double density,
+                        double lumpedBlend,
+                        Eigen::Matrix<double, 12, 12>& outKe,
+                        Eigen::Matrix<double, 12, 12>& outMe) {
+    outKe.setZero();
+    outMe.setZero();
+
+    double J[3][3] = {
+        {p[1].x - p[0].x, p[2].x - p[0].x, p[3].x - p[0].x},
+        {p[1].y - p[0].y, p[2].y - p[0].y, p[3].y - p[0].y},
+        {p[1].z - p[0].z, p[2].z - p[0].z, p[3].z - p[0].z}
+    };
+    double Jinv[3][3];
+    double detJ = invert3x3(J, Jinv);
+    double volume = std::abs(detJ) / 6.0;
+    if (volume < 1e-18) return;
+
+    double grad[4][3];
+    for (int c = 0; c < 3; ++c) {
+        grad[1][c] = Jinv[0][c];
+        grad[2][c] = Jinv[1][c];
+        grad[3][c] = Jinv[2][c];
+        grad[0][c] = -(grad[1][c] + grad[2][c] + grad[3][c]);
+    }
+
+    double B[6][12] = {};
+    for (int a = 0; a < 4; ++a) {
+        int col = a * 3;
+        double bx = grad[a][0];
+        double by = grad[a][1];
+        double bz = grad[a][2];
+
+        B[0][col + 0] = bx;
+        B[1][col + 1] = by;
+        B[2][col + 2] = bz;
+        B[3][col + 0] = by; B[3][col + 1] = bx;
+        B[4][col + 1] = bz; B[4][col + 2] = by;
+        B[5][col + 0] = bz; B[5][col + 2] = bx;
+    }
+
+    double DB[6][12] = {};
+    for (int i = 0; i < 6; ++i) {
+        for (int j = 0; j < 12; ++j) {
+            double s = 0.0;
+            for (int k = 0; k < 6; ++k) s += D[i][k] * B[k][j];
+            DB[i][j] = s;
+        }
+    }
+
+    for (int i = 0; i < 12; ++i) {
+        for (int j = i; j < 12; ++j) {
+            double s = 0.0;
+            for (int k = 0; k < 6; ++k) s += B[k][i] * DB[k][j];
+            double val = volume * s;
+            outKe(i, j) = val;
+            outKe(j, i) = val;
+        }
+    }
+
+    double mTotal = std::max(density, 50.0) * volume;
+    double mCons = mTotal / 20.0;
+    double mLump = mTotal / 4.0;
+    for (int a = 0; a < 4; ++a) {
+        for (int b = 0; b < 4; ++b) {
+            double cVal = (a == b) ? (2.0 * mCons) : mCons;
+            double lVal = (a == b) ? mLump : 0.0;
+            double mVal = (1.0 - lumpedBlend) * cVal + lumpedBlend * lVal;
+            for (int d = 0; d < 3; ++d) {
+                outMe(a * 3 + d, b * 3 + d) = mVal;
+            }
+        }
+    }
+}
+
+} // namespace ff
