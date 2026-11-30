@@ -65,3 +65,13 @@ Done:
 - **IOS-4 AUv3 in hosts.** Check view sizing and preferred content sizes in AUM, Logic Pro for iPad and GarageBand. Make sure state save/restore round-trips.
 - **IOS-5 App Store.** App icons and launch screen, privacy manifest (`PrivacyInfo.xcprivacy`), App Group for presets shared between the app and the extension, and the signing/archive pipeline.
 - **IOS-6 Performance budget.** Profile FEM solve time and DSP load on an A15-class device. Pick mode-count and mesh-resolution defaults for mobile.
+  - Measured Native macOS (`formant_analyzer --all-presets`) vs WASM (`formant_fem.js` in Node/V8, Apple Silicon host) FEM baseline:
+    - `grand-spruce-piano` (504 DOF): Native `13.6 ms` / WASM solve `35.5 ms` (`48.1 ms` wall incl. mesh+marshal)
+    - `bronze-cathedral-bell` (960 DOF): Native `45.3 ms` / WASM solve `68.9 ms` (`73.9 ms` wall)
+    - `rosewood-arch-marimba` (612 DOF): Native `16.4 ms` / WASM solve `21.5 ms` (`23.5 ms` wall)
+    - `crystal-singing-bowl` (960 DOF): Native `40.1 ms` / WASM solve `51.8 ms` (`55.3 ms` wall)
+    - `braced-acoustic-harp` (504 DOF): Native `13.5 ms` / WASM solve `20.0 ms` (`26.6 ms` wall)
+    - `24k-gold-glockenspiel` (612 DOF): Native `11.8 ms` / WASM solve `15.9 ms` (`17.8 ms` wall)
+    - `volcanic-obsidian-flute` (1092 DOF): Native `30.4 ms` / WASM solve `39.3 ms` (`42.3 ms` wall)
+    - `dreadnought-acoustic-guitar` (1008 DOF): Native `24.4 ms` / WASM solve `35.6 ms` (`42.8 ms` wall)
+    - `workshop-outline-shell` (492 DOF): WASM solve `16.1 ms` (`19.3 ms` wall) — safely within 100 ms live-drag budget; A15 physical iOS hardware measurements remain pending device profiling.

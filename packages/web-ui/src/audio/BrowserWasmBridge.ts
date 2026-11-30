@@ -1,5 +1,6 @@
-import { WavRecorder } from './WavRecorder';
+import { encodeStereoWavFloat32, WavRecorder } from './WavRecorder';
 import {
+  CaptureResult,
   FactoryPresetItem,
   FormantBridge,
   InstrumentSpecJson,
@@ -15,6 +16,7 @@ export class BrowserWasmBridge implements FormantBridge {
   private worker: Worker;
   private reqId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
+  private workletPending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
 
   private audioCtx: AudioContext | null = null;
   private workletNode: AudioWorkletNode | null = null;
@@ -76,8 +78,15 @@ export class BrowserWasmBridge implements FormantBridge {
             activeModeCount: msg.activeModeCount,
             lastStrikeVertex: msg.lastStrikeVertex,
             strikeFlash: msg.strikeFlash,
-            peakLevel: msg.peakLevel
+            peakLevel: msg.peakLevel,
+            waveform: msg.waveform
           });
+        } else if (msg.type === 'capture-result' || msg.type === 'sampler-pcm') {
+          const waiter = this.workletPending.get(msg.requestId);
+          if (waiter) {
+            this.workletPending.delete(msg.requestId);
+            waiter.resolve(msg);
+          }
         }
       };
 
@@ -146,7 +155,8 @@ export class BrowserWasmBridge implements FormantBridge {
   applyAllParams(synth: SynthParamsJson): void {
     this.pendingParams = { ...synth };
     (Object.keys(PARAM_ID_MAP) as Array<keyof SynthParamsJson>).forEach((k) => {
-      this.setParam(k, synth[k]);
+      const val = synth[k];
+      if (val !== undefined) this.setParam(k, val);
     });
   }
 
@@ -175,6 +185,49 @@ export class BrowserWasmBridge implements FormantBridge {
   allNotesOff(): void {
     if (!this.workletNode || !this.workletReady) return;
     this.workletNode.port.postMessage({ type: 'all-notes-off' });
+  }
+
+  private async ensureWorkletReady(): Promise<boolean> {
+    await this.unlockAudio();
+    if (this.workletReady) return true;
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      if (this.workletReady) return true;
+    }
+    return this.workletReady;
+  }
+
+  async captureSweetSpot(rootNote: number, velocity = 0.92): Promise<CaptureResult> {
+    const ready = await this.ensureWorkletReady();
+    if (!ready || !this.workletNode) {
+      return { frames: 0, sampleRate: 48000, rootNote, durationSec: 0 };
+    }
+    const requestId = this.reqId++;
+    const msg = await new Promise<any>((resolve, reject) => {
+      this.workletPending.set(requestId, { resolve, reject });
+      this.workletNode!.port.postMessage({ type: 'capture-sweet-spot', requestId, rootNote, velocity });
+    });
+    const sr = Number(msg.sampleRate) || 48000;
+    const frames = Number(msg.numFrames) || 0;
+    return {
+      frames,
+      sampleRate: sr,
+      rootNote: Number(msg.rootNote) || rootNote,
+      durationSec: sr > 0 ? frames / sr : 0
+    };
+  }
+
+  async exportCapturedWav(): Promise<{ blob: Blob; sampleRate: number; frames: number } | null> {
+    if (!this.workletNode || !this.workletReady) return null;
+    const requestId = this.reqId++;
+    const msg = await new Promise<any>((resolve, reject) => {
+      this.workletPending.set(requestId, { resolve, reject });
+      this.workletNode!.port.postMessage({ type: 'export-sampler-wav', requestId });
+    });
+    if (!msg.numFrames || !msg.left || !msg.right) return null;
+    const sr = Number(msg.sampleRate) || 48000;
+    const blob = encodeStereoWavFloat32([new Float32Array(msg.left)], [new Float32Array(msg.right)], sr);
+    return { blob, sampleRate: sr, frames: Number(msg.numFrames) };
   }
 
   async startRecording(): Promise<boolean> {

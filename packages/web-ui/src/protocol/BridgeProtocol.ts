@@ -1,3 +1,23 @@
+export interface HoleSpecJson {
+  u: number;
+  v: number;
+  radiusM: number;
+}
+
+export interface RibSpecJson {
+  uStart: number;
+  vStart: number;
+  uEnd: number;
+  vEnd: number;
+  width: number;
+  height: number;
+}
+
+export interface SupportSpecJson {
+  mode: 0 | 1 | 2;
+  points: Array<{ u: number; v: number; radiusM: number }>;
+}
+
 export interface InstrumentSpecJson {
   presetId: number;
   bodyType: number;
@@ -25,8 +45,20 @@ export interface InstrumentSpecJson {
   cavityEnabled: boolean;
   soundholeRadiusM: number;
   stringsEnabled: boolean;
+  stringCount?: number;
+  stringMaterial?: number;
+  stringGaugeMm?: number;
+  stringTensionN?: number;
   bridgeU: number;
   bridgeV: number;
+  outline?: number[];
+  outlineMirror?: boolean;
+  lathe?: number[];
+  latheOpenAngleRad?: number;
+  wallThicknessM?: number;
+  holes?: HoleSpecJson[];
+  ribs?: RibSpecJson[];
+  support?: SupportSpecJson;
 }
 
 export interface SynthParamsJson {
@@ -44,6 +76,14 @@ export interface SynthParamsJson {
   stereoWidth: number;
   masterGain: number;
   rollRate: number;
+  roomType?: number;
+  roomMix?: number;
+  roomSize?: number;
+  playMode?: number;
+  samplerRoot?: number;
+  samplerAttack?: number;
+  samplerRelease?: number;
+  samplerLoop?: boolean;
 }
 
 export interface FactoryPresetItem {
@@ -83,6 +123,8 @@ export interface SolvedMeshBundle {
   materialId?: number;
   bodyType?: number;
   presetName?: string;
+  stringMaterial?: number;
+  stringGaugeMm?: number;
   error?: string;
 }
 
@@ -92,6 +134,7 @@ export interface VisualTelemetryFrame {
   lastStrikeVertex: number;
   strikeFlash: number;
   peakLevel: number;
+  waveform?: Float32Array;
 }
 
 export const PARAM_ID_MAP: Record<keyof SynthParamsJson, number> = {
@@ -108,8 +151,23 @@ export const PARAM_ID_MAP: Record<keyof SynthParamsJson, number> = {
   stereoWidth: 10,
   masterGain: 11,
   pitchTracked: 12,
-  rollRate: 13
+  rollRate: 13,
+  roomType: 14,
+  roomMix: 15,
+  roomSize: 16,
+  playMode: 17,
+  samplerRoot: 18,
+  samplerAttack: 19,
+  samplerRelease: 20,
+  samplerLoop: 21
 };
+
+export interface CaptureResult {
+  frames: number;
+  sampleRate: number;
+  rootNote: number;
+  durationSec: number;
+}
 
 export interface FormantBridge {
   readonly backendKind: 'browser-wasm' | 'native-host';
@@ -124,6 +182,8 @@ export interface FormantBridge {
   strikeVertex(vertexId: number, velocity: number, midiNote?: number): void;
   setSustain(down: boolean): void;
   allNotesOff(): void;
+  captureSweetSpot?(rootNote: number, velocity?: number): Promise<CaptureResult>;
+  exportCapturedWav?(): Promise<{ blob: Blob; sampleRate: number; frames: number } | null>;
   requestWindowSize?(width: number, height: number): void;
   onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void;
   onSolvedFromHost?(cb: (bundle: SolvedMeshBundle) => void): void;

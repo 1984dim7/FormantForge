@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "models": {
+    "arched-violin": {
+      "file": "models/arched-violin.glb",
+      "fitMode": "uniform",
+      "fitAxis": "width",
+      "resonatorMeshPattern": "soundboard",
+      "license": "CC0-1.0",
+      "author": "MNDV.ecb",
+      "sourceUrl": "https://opengameart.org/content/cello-and-bow"
+    },
+    "bronze-cathedral-bell": {
+      "file": "models/bronze-cathedral-bell.glb",
+      "fitMode": "uniform",
+      "fitAxis": "height",
+      "resonatorMeshPattern": "^bell$",
+      "license": "CC0-1.0",
+      "author": "Lamoot",
+      "sourceUrl": "https://opengameart.org/content/high-poly-church-bell"
+    },
+    "grand-spruce-piano": {
+      "file": "models/grand-spruce-piano.glb",
+      "fitMode": "uniform",
+      "fitAxis": "length",
+      "resonatorMeshPattern": "soundboard",
+      "license": "CC0-1.0",
+      "author": "pickentcode",
+      "sourceUrl": "https://opengameart.org/content/3d-piano-model"
+    }
+  }
+}

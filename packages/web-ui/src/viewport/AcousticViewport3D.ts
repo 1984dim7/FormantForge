@@ -1,5 +1,15 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { SolvedMeshBundle, VisualTelemetryFrame } from '../protocol/BridgeProtocol';
+import { VisualModelManager } from './VisualModelManager';
+import {
+  OUTLINE_COUNT,
+  applyClayDrag,
+  applyPenStroke,
+  normalizeTheta,
+  smoothOutline
+} from '../workshop/OutlineMath';
+import { prefersReducedMotion } from '../ui/motion';
 
 const BODY_VERTEX_SHADER = /* glsl */ `
   uniform float uTime;
@@ -59,6 +69,8 @@ const BODY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uStrikeFlash;
   uniform float uActiveGlow;
   uniform float uInspectOn;
+  uniform float uScanProgress;
+  uniform float uWorkshopHeat;
 
   varying vec3 vWorldPos;
   varying vec3 vNormal;
@@ -210,13 +222,18 @@ const BODY_FRAGMENT_SHADER = /* glsl */ `
     vec3 rimTint = vec3(0.14, 0.46, 0.54);
     lit = mix(lit, lit * 0.8 + rimTint * 0.5, borderHighlight * 0.32);
 
+    // Subtle dark-material Fresnel rim lift so obsidian / grenadilla / carbon don't sink into #070b11
+    float baseLum = dot(uBaseColor, vec3(0.299, 0.587, 0.114));
+    float darkLift = smoothstep(0.24, 0.06, baseLum);
+    lit += vec3(0.18, 0.36, 0.48) * pow(1.0 - NoV, 3.0) * darkLift * 0.55;
+
     lit = acesToneMap(lit * 1.08);
     lit = pow(lit, vec3(0.94));
 
     // Bioluminescent cyan modal energy & Chladni nodal lines
     float absMode = abs(vModalEnergy);
     float nodalContour = smoothstep(0.08, 0.0, absMode) * uActiveGlow * 0.28;
-    float antiNodeGlow = clamp(absMode * 2.4, 0.0, 1.0);
+    float antiNodeGlow = clamp(absMode * mix(2.4, 3.8, uWorkshopHeat), 0.0, 1.0);
 
     // Expanding concentric strike shockwave from hit UV
     float dist = length(vUv - uStrikeUv);
@@ -225,8 +242,21 @@ const BODY_FRAGMENT_SHADER = /* glsl */ `
 
     vec3 cyan = vec3(0.24, 0.95, 1.0);
     vec3 amber = vec3(0.96, 0.72, 0.38);
-    lit += cyan * (antiNodeGlow * 0.75 + ripple * 1.15 + nodalContour);
+    lit += cyan * (antiNodeGlow * mix(0.75, 1.08, uWorkshopHeat) + ripple * 1.15 + nodalContour);
     lit += amber * (pow(ripple, 3.0) * 0.48);
+
+    if (uWorkshopHeat > 0.5 && uInspectOn < 0.5) {
+      float wf = abs(vModalEnergy);
+      float fw = max(fwidth(wf), 1e-4);
+      float chladni = (1.0 - smoothstep(0.8 * fw, 2.2 * fw, wf)) * clamp(uActiveGlow * 1.8, 0.12, 0.65);
+      lit = mix(lit, vec3(0.04, 0.09, 0.16), chladni * 0.55);
+    }
+
+    // FEM hot-swap scanline sweep
+    if (uScanProgress < 1.2) {
+      float scanBand = exp(-pow((vUv.x - uScanProgress) * 14.0, 2.0)) * smoothstep(1.2, 0.95, uScanProgress);
+      lit += cyan * scanBand * 0.65;
+    }
 
     // Chladni nodal iso-contour: constant-width anti-aliased line where the static eigenshape crosses zero
     if (uInspectOn > 0.5) {
@@ -258,10 +288,32 @@ export class AcousticViewport3D {
   private ribLines: THREE.LineSegments | null = null;
   private stringLines: THREE.LineSegments | null = null;
   private stringMaterial: THREE.LineBasicMaterial;
+  private exciterGroup = new THREE.Group();
+  private roomBoxLines: THREE.LineSegments | null = null;
+  private roomBoxMaterial: THREE.LineBasicMaterial;
   private strikeMarker: THREE.Mesh;
   private bridgeMarker: THREE.Mesh;
   private micLeftMarker: THREE.Mesh;
   private micRightMarker: THREE.Mesh;
+
+  // 3D Exciter rig meshes
+  private hammerPivot = new THREE.Group();
+  private pluckPickGroup = new THREE.Group();
+  private bowGroup = new THREE.Group();
+  private bowHairMesh: THREE.Mesh | null = null;
+  private airGroup = new THREE.Group();
+  private airStreams: THREE.Mesh[] = [];
+  private exciterType = 0;
+  private exciterHardness = 0.6;
+  private bowAngleDeg = 0;
+  private strikeU = 0.46;
+  private strikeV = 0.48;
+  private strikeTargetPos = new THREE.Vector3(0, 0.01, 0);
+  private strikeAnimPhase = 0;
+  private bowStrokePhase = 0;
+  private stringBaseColor = new THREE.Color(0x5beaff);
+  private xrayMode = false;
+  private visualModels = new VisualModelManager();
 
   private currentBundle: SolvedMeshBundle | null = null;
   private vertexToTriMap: Uint32Array | null = null;
@@ -279,6 +331,8 @@ export class AcousticViewport3D {
   private targetWeights = new Float32Array(8);
   private strikeFlash = 0;
   private activeGlow = 0;
+  private scanProgress = 1.5;
+  private lastAnimTime = 0;
   private clock = new THREE.Clock();
   private inspectedMode: number | null = null;
   private inspectAttr: THREE.BufferAttribute | null = null;
@@ -287,11 +341,58 @@ export class AcousticViewport3D {
   private orbitYaw = 0.42;
   private orbitPitch = 0.56;
   private orbitRadius = 1.65;
-  private activePointers = new Map<number, { x: number; y: number; mode: 'orbit' | 'bridge' | 'strike' }>();
+  private activePointers = new Map<number, { x: number; y: number; mode: 'orbit' | 'bridge' | 'strike' | 'workshop' }>();
   private lastPinchDist: number | null = null;
 
   private onStrikeCallback: ((vertexId: number, u: number, v: number, velocity: number) => void) | null = null;
   private onBridgeMoveCallback: ((u: number, v: number) => void) | null = null;
+  private onOutlineChangeCallback: ((radii: number[], committed: boolean) => void) | null = null;
+  private onWorkshopStrikeCallback: ((vertexId: number) => void) | null = null;
+  private onSigmaChangeCallback: ((sigma: number) => void) | null = null;
+
+  // Workshop W2 direct manipulation state
+  private workshopMode = false;
+  private workshopTool: 'clay' | 'pen' = 'clay';
+  private workshopSigma = 0.26;
+  private workshopMirror = true;
+  private workshopRadii: number[] | null = null;
+  private workshopLengthM = 0.55;
+  private workshopHitLimit = false;
+  private outlineLine: THREE.LineLoop;
+  private outlineMat: THREE.LineBasicMaterial;
+  private hoverDot: THREE.Mesh;
+  private penTrailLine: THREE.Line;
+  private solveRingMesh: THREE.Mesh;
+  private workshopSolvingSlow = false;
+  private hoveringOutline = false;
+  private cameraTween: {
+    startYaw: number;
+    startPitch: number;
+    startRadius: number;
+    targetYaw: number;
+    targetPitch: number;
+    targetRadius: number;
+    startMs: number;
+    durationMs: number;
+  } | null = null;
+  private springTween: {
+    startRadii: number[];
+    targetRadii: number[];
+    startMs: number;
+    durationMs: number;
+  } | null = null;
+  private savedOrbit: { yaw: number; pitch: number; radius: number } | null = null;
+  private dragState: {
+    kind: 'clay' | 'pen';
+    theta0: number;
+    startR: number;
+    baseRadii: number[];
+    currentRadii: number[];
+    lastPenPt: { theta: number; r: number };
+    lastEmitMs: number;
+  } | null = null;
+  private raycasterPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private planeHit = new THREE.Vector3();
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -303,6 +404,10 @@ export class AcousticViewport3D {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.55;
+    pmrem.dispose();
     this.camera = new THREE.PerspectiveCamera(42, container.clientWidth / Math.max(container.clientHeight, 1), 0.02, 40);
     this.updateCameraTransform();
 
@@ -327,6 +432,24 @@ export class AcousticViewport3D {
 
     this.scene.add(this.instrumentGroup);
 
+    // Subtle studio lighting for 3D exciters (Hammer / Bow / Pick / Streamlines)
+    const hemi = new THREE.HemisphereLight(0xd9ecff, 0x101828, 1.35);
+    const keyLight = new THREE.DirectionalLight(0xfff4e2, 1.55);
+    keyLight.position.set(1.8, 2.6, 1.4);
+    const fillLight = new THREE.DirectionalLight(0x4be8ff, 0.72);
+    fillLight.position.set(-2.0, 1.2, -1.5);
+    this.scene.add(hemi, keyLight, fillLight);
+
+    this.roomBoxMaterial = new THREE.LineBasicMaterial({
+      color: 0x3df2ff,
+      transparent: true,
+      opacity: 0.22
+    });
+    this.setRoomConfig(2, 1.0, 0.28);
+
+    this.instrumentGroup.add(this.exciterGroup);
+    this.buildExciterRig();
+
     this.bodyMaterial = new THREE.ShaderMaterial({
       vertexShader: BODY_VERTEX_SHADER,
       fragmentShader: BODY_FRAGMENT_SHADER,
@@ -343,9 +466,45 @@ export class AcousticViewport3D {
         uStrikeFlash: { value: 0 },
         uActiveGlow: { value: 0 },
         uInspectOn: { value: 0 },
-        uInspectPhase: { value: 0 }
+        uInspectPhase: { value: 0 },
+        uScanProgress: { value: 1.5 },
+        uWorkshopHeat: { value: 0 }
       }
     });
+
+    this.outlineMat = new THREE.LineBasicMaterial({ color: 0x3df2ff, transparent: true, opacity: 0.92 });
+    const outGeo = new THREE.BufferGeometry();
+    outGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(OUTLINE_COUNT * 3), 3));
+    this.outlineLine = new THREE.LineLoop(outGeo, this.outlineMat);
+    this.outlineLine.visible = false;
+    this.outlineLine.renderOrder = 3;
+    this.scene.add(this.outlineLine);
+
+    this.hoverDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.011, 14, 10),
+      new THREE.MeshBasicMaterial({ color: 0x3df2ff, depthTest: false })
+    );
+    this.hoverDot.visible = false;
+    this.hoverDot.renderOrder = 4;
+    this.scene.add(this.hoverDot);
+
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+    this.penTrailLine = new THREE.Line(
+      trailGeo,
+      new THREE.LineBasicMaterial({ color: 0xf4b860, transparent: true, opacity: 0.68 })
+    );
+    this.penTrailLine.visible = false;
+    this.scene.add(this.penTrailLine);
+
+    const ringGeo = new THREE.RingGeometry(0.32, 0.335, 48, 1, 0, Math.PI * 1.45);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.solveRingMesh = new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshBasicMaterial({ color: 0x3df2ff, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+    );
+    this.solveRingMesh.visible = false;
+    this.scene.add(this.solveRingMesh);
 
     this.stringMaterial = new THREE.LineBasicMaterial({
       color: 0x5beaff,
@@ -411,6 +570,293 @@ export class AcousticViewport3D {
   setShowMics(visible: boolean): void {
     this.micLeftMarker.visible = visible;
     this.micRightMarker.visible = visible;
+  }
+
+  setInstrumentAssetKey(slug: string | null, bodyType: number): void {
+    const femBounds = this.bodyMesh?.geometry.boundingBox ?? null;
+    void this.visualModels
+      .setActiveAsset(this.instrumentGroup, slug, bodyType, femBounds, this.xrayMode)
+      .then(() => {
+        this.syncDualMeshVisibility();
+      });
+  }
+
+  onWorkshopOutlineChange(cb: (radii: number[], committed: boolean) => void): void {
+    this.onOutlineChangeCallback = cb;
+  }
+
+  onWorkshopBodyStrike(cb: (vertexId: number) => void): void {
+    this.onWorkshopStrikeCallback = cb;
+  }
+
+  onWorkshopSigmaWheel(cb: (sigma: number) => void): void {
+    this.onSigmaChangeCallback = cb;
+  }
+
+  setWorkshopMode(active: boolean): void {
+    this.workshopMode = active;
+    this.bodyMaterial.uniforms.uWorkshopHeat.value = active ? 1.0 : 0.0;
+    this.outlineLine.visible = active && Boolean(this.workshopRadii);
+    if (!active) {
+      this.hoverDot.visible = false;
+      this.penTrailLine.visible = false;
+      this.solveRingMesh.visible = false;
+      this.workshopSolvingSlow = false;
+      this.dragState = null;
+      this.springTween = null;
+      this.savedOrbit = null;
+      this.renderer.domElement.style.cursor = 'default';
+    } else if (this.visualModels.hasActiveModel()) {
+      this.visualModels.clearActive(this.instrumentGroup);
+    }
+    this.syncDualMeshVisibility();
+  }
+
+  setWorkshopTool(tool: 'clay' | 'pen', sigma: number): void {
+    this.workshopTool = tool;
+    this.workshopSigma = Math.max(0.12, Math.min(0.60, sigma));
+  }
+
+  setWorkshopSolving(slowActive: boolean): void {
+    this.workshopSolvingSlow = slowActive && this.workshopMode;
+    this.solveRingMesh.visible = this.workshopSolvingSlow;
+    if (this.workshopSolvingSlow) {
+      const s = Math.max(0.35, this.workshopLengthM * 1.45);
+      this.solveRingMesh.scale.set(s, s, s);
+      this.solveRingMesh.position.set(0, 0.012, 0);
+    }
+  }
+
+  setWorkshopOutline(radii: number[] | null, lengthM: number, _archHeightM: number, mirror: boolean): void {
+    this.workshopLengthM = Math.max(0.12, lengthM);
+    this.workshopMirror = mirror;
+    if (!radii) {
+      this.workshopRadii = null;
+      this.outlineLine.visible = false;
+      this.hoverDot.visible = false;
+      return;
+    }
+    if (!this.dragState) {
+      this.workshopRadii = radii.slice();
+    }
+    this.updateOutlineGeometry(this.dragState ? this.dragState.currentRadii : radii, this.workshopHitLimit);
+    this.outlineLine.visible = this.workshopMode;
+  }
+
+  private updateOutlineGeometry(radii: number[], hitLimit: boolean): void {
+    const pos = this.outlineLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    const n = Math.min(OUTLINE_COUNT, radii.length);
+    const halfL = this.workshopLengthM * 0.5;
+    for (let i = 0; i < OUTLINE_COUNT; i++) {
+      const rNorm = i < n ? radii[i] : 1.0;
+      const th = (Math.PI * 2 * i) / OUTLINE_COUNT;
+      const R = rNorm * halfL;
+      arr[i * 3 + 0] = R * Math.sin(th);
+      arr[i * 3 + 1] = 0.008;
+      arr[i * 3 + 2] = -R * Math.cos(th);
+    }
+    pos.needsUpdate = true;
+    this.outlineMat.color.setHex(hitLimit ? 0xf4b860 : 0x3df2ff);
+  }
+
+  animateCameraTo(yaw: number, pitch: number, radius?: number, durationMs = 220): void {
+    const targetR = radius ?? this.orbitRadius;
+    if (prefersReducedMotion() || durationMs <= 0) {
+      this.cameraTween = null;
+      this.orbitYaw = yaw;
+      this.orbitPitch = pitch;
+      this.orbitRadius = targetR;
+      this.updateCameraTransform();
+      return;
+    }
+    this.cameraTween = {
+      startYaw: this.orbitYaw,
+      startPitch: this.orbitPitch,
+      startRadius: this.orbitRadius,
+      targetYaw: yaw,
+      targetPitch: pitch,
+      targetRadius: targetR,
+      startMs: performance.now(),
+      durationMs
+    };
+  }
+
+  resetCameraView(): void {
+    const defaultR = Math.max(0.85, this.meshSpan * 1.82);
+    this.animateCameraTo(0.42, 0.56, defaultR, 240);
+  }
+
+  private syncDualMeshVisibility(): void {
+    const hasGlb = !this.workshopMode && this.visualModels.hasActiveModel();
+    if (hasGlb) {
+      this.visualModels.applyXRay(this.xrayMode);
+      if (this.bodyMesh) this.bodyMesh.visible = this.xrayMode;
+      this.bodyMaterial.wireframe = this.xrayMode;
+      if (this.ribLines) this.ribLines.visible = this.xrayMode;
+      if (this.stringLines) this.stringLines.visible = this.xrayMode;
+    } else {
+      if (this.bodyMesh) this.bodyMesh.visible = true;
+      this.bodyMaterial.wireframe = this.xrayMode;
+      if (this.ribLines) this.ribLines.visible = true;
+      if (this.stringLines) this.stringLines.visible = true;
+    }
+  }
+
+  setXRayMode(enabled: boolean): void {
+    this.xrayMode = enabled;
+    this.syncDualMeshVisibility();
+  }
+
+  setRoomConfig(roomType: number, roomSize: number, roomMix: number): void {
+    if (this.roomBoxLines) {
+      this.scene.remove(this.roomBoxLines);
+      this.roomBoxLines.geometry.dispose();
+      this.roomBoxLines = null;
+    }
+    if (roomType <= 0) return;
+
+    // Physical room ratios scaled visually around the floor plane (-0.34m)
+    const profiles: Array<[number, number, number, number]> = [
+      [1.0, 1.0, 1.0, 0x3df2ff],
+      [2.4, 1.6, 2.0, 0xf4b860], // 1: Luthier Workshop (warm wood room)
+      [3.6, 2.2, 2.8, 0x3df2ff], // 2: Recital Studio
+      [5.4, 3.4, 4.2, 0x5beaff], // 3: Concert Hall
+      [7.2, 4.8, 5.2, 0x8fb8e6]  // 4: Stone Cathedral
+    ];
+    const p = profiles[Math.max(1, Math.min(4, Math.round(roomType)))];
+    const s = Math.max(0.5, Math.min(2.0, roomSize));
+    const w = p[0] * s;
+    const h = p[1] * s;
+    const d = p[2] * s;
+
+    const box = new THREE.BoxGeometry(w, h, d);
+    const edges = new THREE.EdgesGeometry(box);
+    box.dispose();
+    this.roomBoxMaterial.color.setHex(p[3]);
+    this.roomBoxMaterial.opacity = Math.max(0.10, Math.min(0.42, 0.12 + roomMix * 0.30));
+    this.roomBoxLines = new THREE.LineSegments(edges, this.roomBoxMaterial);
+    this.roomBoxLines.position.set(0, -0.34 + h * 0.5, 0);
+    this.scene.add(this.roomBoxLines);
+  }
+
+  setStringAppearance(materialId: number, _gaugeMm: number): void {
+    const palette: Record<number, number> = {
+      0: 0x92ecff, // High-Carbon Steel
+      1: 0xdbe9f6, // Nylon
+      2: 0xf4b860, // Phosphor Bronze
+      3: 0xe6d4aa, // Gut
+      4: 0xb7d0e8  // Titanium
+    };
+    this.stringBaseColor.setHex(palette[materialId] ?? 0x92ecff);
+  }
+
+  setExciterVisual(excitation: number, hardness: number, bowAngleDeg: number, strikeU: number, strikeV: number): void {
+    this.exciterType = excitation;
+    this.exciterHardness = Math.max(0, Math.min(1, hardness));
+    this.bowAngleDeg = Math.max(-65, Math.min(65, bowAngleDeg));
+    this.strikeU = Math.max(0.05, Math.min(0.95, strikeU));
+    this.strikeV = Math.max(0.05, Math.min(0.95, strikeV));
+    this.updateStrikeTargetPosition();
+    this.syncExciterVisibility();
+  }
+
+  triggerExciterStrike(): void {
+    this.strikeAnimPhase = 1.0;
+  }
+
+  private buildExciterRig(): void {
+    // 1. Hammer / Mallet (handle + spherical mallet head)
+    const malletHead = new THREE.Mesh(
+      new THREE.SphereGeometry(0.017, 16, 12),
+      new THREE.MeshStandardMaterial({ color: 0xf4b860, roughness: 0.42, metalness: 0.15 })
+    );
+    malletHead.position.set(0, 0, 0);
+    const malletShaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0032, 0.0042, 0.19, 10),
+      new THREE.MeshStandardMaterial({ color: 0x3b281c, roughness: 0.65 })
+    );
+    malletShaft.rotation.z = Math.PI / 2;
+    malletShaft.position.set(0.095, 0.008, 0);
+    this.hammerPivot.add(malletHead, malletShaft);
+    this.exciterGroup.add(this.hammerPivot);
+
+    // 2. Pluck Pick (beveled cyan-amber plectrum)
+    const pickGeo = new THREE.ConeGeometry(0.014, 0.024, 3);
+    pickGeo.rotateX(Math.PI);
+    const pickMat = new THREE.MeshStandardMaterial({
+      color: 0x3df2ff,
+      emissive: 0x0b4c5c,
+      roughness: 0.3,
+      metalness: 0.1
+    });
+    const pickMesh = new THREE.Mesh(pickGeo, pickMat);
+    this.pluckPickGroup.add(pickMesh);
+    this.exciterGroup.add(this.pluckPickGroup);
+
+    // 3. Bowed Stick + Frog + Horsehair Ribbon (rotates smoothly with bowAngleDeg)
+    const bowLen = 0.42;
+    const stick = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0028, 0.0038, bowLen, 8),
+      new THREE.MeshStandardMaterial({ color: 0x6b321d, roughness: 0.48, metalness: 0.08 })
+    );
+    stick.rotation.x = Math.PI / 2;
+    stick.position.y = 0.016;
+    const hair = new THREE.Mesh(
+      new THREE.BoxGeometry(0.007, 0.002, bowLen * 0.92),
+      new THREE.MeshStandardMaterial({ color: 0xf0ead8, emissive: 0x16222c, roughness: 0.72 })
+    );
+    hair.position.y = 0.002;
+    const frog = new THREE.Mesh(
+      new THREE.BoxGeometry(0.009, 0.014, 0.032),
+      new THREE.MeshStandardMaterial({ color: 0x171b22, roughness: 0.4, metalness: 0.2 })
+    );
+    frog.position.set(0, 0.009, bowLen * 0.44);
+    this.bowHairMesh = hair;
+    this.bowGroup.add(stick, hair, frog);
+    this.exciterGroup.add(this.bowGroup);
+
+    // 4. Air Jet / Reed aerodynamic streamlines
+    const streamMat = new THREE.MeshBasicMaterial({
+      color: 0x5beaff,
+      transparent: true,
+      opacity: 0.55
+    });
+    for (let i = 0; i < 5; i++) {
+      const sMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.0018, 0.0038, 0.075, 8), streamMat.clone());
+      sMesh.rotation.z = Math.PI / 2;
+      sMesh.position.set(-0.04 + i * 0.022, 0.012 + (i - 2) * 0.005, (i - 2) * 0.007);
+      this.airStreams.push(sMesh);
+      this.airGroup.add(sMesh);
+    }
+    this.exciterGroup.add(this.airGroup);
+    this.syncExciterVisibility();
+  }
+
+  private syncExciterVisibility(): void {
+    const hasMesh = Boolean(this.currentBundle && this.currentBundle.vertexCount > 0);
+    this.hammerPivot.visible = hasMesh && this.exciterType === 0;
+    this.pluckPickGroup.visible = hasMesh && this.exciterType === 1;
+    this.bowGroup.visible = hasMesh && this.exciterType === 2;
+    this.airGroup.visible = hasMesh && (this.exciterType === 3 || this.exciterType === 4);
+  }
+
+  private updateStrikeTargetPosition(): void {
+    if (!this.currentBundle || this.currentBundle.vertexCount === 0) return;
+    const uvs = this.currentBundle.uvs;
+    const pos = this.currentBundle.positions;
+    let bestV = 0;
+    let bestD2 = 1e9;
+    for (let i = 0; i < this.currentBundle.vertexCount; i++) {
+      const du = uvs[i * 2] - this.strikeU;
+      const dv = uvs[i * 2 + 1] - this.strikeV;
+      const d2 = du * du + dv * dv;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestV = i;
+      }
+    }
+    this.strikeTargetPos.set(pos[bestV * 3], pos[bestV * 3 + 1], pos[bestV * 3 + 2]);
   }
 
   private updateMicMarkers(): void {
@@ -496,8 +942,10 @@ export class AcousticViewport3D {
     if (sphere && sphere.radius > 1e-4) {
       this.meshSpan = Math.max(sphere.radius * 1.4, 0.35);
       this.meshCenter.copy(sphere.center);
-      this.orbitRadius = Math.max(0.85, sphere.radius * 2.55);
-      this.updateCameraTransform();
+      if (!this.workshopMode && !this.dragState && !this.cameraTween) {
+        this.orbitRadius = Math.max(0.85, sphere.radius * 2.55);
+        this.updateCameraTransform();
+      }
       this.updateMicMarkers();
     }
 
@@ -551,6 +999,14 @@ export class AcousticViewport3D {
     else if (mid === 8) matClass = 4; // Diamond
     else matClass = (bundle.materialMetallic ?? 0) >= 0.65 ? 1 : (bundle.materialRoughness ?? 0.5) <= 0.16 ? 2 : 0;
     this.bodyMaterial.uniforms.uMaterialClass.value = matClass;
+    this.scanProgress = 0.0;
+    if (bundle.stringMaterial != null) {
+      this.setStringAppearance(bundle.stringMaterial, bundle.stringGaugeMm ?? 0.65);
+    }
+    this.visualModels.fitToFemBounds(geo.boundingBox);
+    this.syncDualMeshVisibility();
+    this.updateStrikeTargetPosition();
+    this.syncExciterVisibility();
     this.refreshInspectAttribute();
     this.updateBridgeMarkerPosition();
   }
@@ -601,8 +1057,12 @@ export class AcousticViewport3D {
   }
 
   triggerVisualStrikeAtUv(u: number, v: number): void {
+    this.strikeU = u;
+    this.strikeV = v;
+    this.updateStrikeTargetPosition();
     this.bodyMaterial.uniforms.uStrikeUv.value.set(u, v);
     this.strikeFlash = 1.0;
+    this.strikeAnimPhase = 1.0;
   }
 
   private updateCameraTransform(): void {
@@ -622,11 +1082,101 @@ export class AcousticViewport3D {
       this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       this.raycaster.setFromCamera(this.pointer, this.camera);
+      const wasVis = this.bodyMesh.visible;
+      this.bodyMesh.visible = true;
       const hits = this.raycaster.intersectObject(this.bodyMesh, false);
+      this.bodyMesh.visible = wasVis;
       return hits.length > 0 ? hits[0] : null;
     };
 
+    const hitTestOutlineScreen = (clientX: number, clientY: number): { index: number; theta: number; worldPos: THREE.Vector3 } | null => {
+      if (!this.workshopMode || !this.workshopRadii) return null;
+      const rect = canvas.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      const posAttr = this.outlineLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const tmp = new THREE.Vector3();
+      let bestIdx = -1;
+      let bestD2 = 22 * 22; // §3.2: 22px CSS capture radius
+      for (let i = 0; i < OUTLINE_COUNT; i++) {
+        tmp.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+        tmp.project(this.camera);
+        const sx = (tmp.x * 0.5 + 0.5) * rect.width;
+        const sy = (-tmp.y * 0.5 + 0.5) * rect.height;
+        const d2 = (sx - px) * (sx - px) + (sy - py) * (sy - py);
+        if (d2 <= bestD2) {
+          bestD2 = d2;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) return null;
+      const wp = new THREE.Vector3(posAttr.getX(bestIdx), posAttr.getY(bestIdx), posAttr.getZ(bestIdx));
+      return { index: bestIdx, theta: (Math.PI * 2 * bestIdx) / OUTLINE_COUNT, worldPos: wp };
+    };
+
+    const raycastXzPlane = (clientX: number, clientY: number): { theta: number; rNorm: number; point: THREE.Vector3 } | null => {
+      const rect = canvas.getBoundingClientRect();
+      this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      if (!this.raycaster.ray.intersectPlane(this.raycasterPlane, this.planeHit)) return null;
+      const halfL = Math.max(0.06, this.workshopLengthM * 0.5);
+      const rWorld = Math.hypot(this.planeHit.x, this.planeHit.z);
+      const theta = normalizeTheta(Math.atan2(this.planeHit.x, -this.planeHit.z));
+      return { theta, rNorm: rWorld / halfL, point: this.planeHit.clone() };
+    };
+
     canvas.addEventListener('pointerdown', (ev) => {
+      if (this.workshopMode && this.workshopRadii && (ev.button === 0 || ev.pointerType !== 'mouse')) {
+        const outHit = hitTestOutlineScreen(ev.clientX, ev.clientY);
+        const xz = raycastXzPlane(ev.clientX, ev.clientY);
+        if (outHit && xz && this.workshopTool === 'clay') {
+          this.savedOrbit = { yaw: this.orbitYaw, pitch: this.orbitPitch, radius: this.orbitRadius };
+          this.animateCameraTo(0, 1.48, Math.max(this.orbitRadius, this.workshopLengthM * 1.45), 220);
+          const dirX = Math.sin(outHit.theta);
+          const dirZ = -Math.cos(outHit.theta);
+          const startR = (xz.point.x * dirX + xz.point.z * dirZ) / Math.max(0.06, this.workshopLengthM * 0.5);
+          this.dragState = {
+            kind: 'clay',
+            theta0: outHit.theta,
+            startR,
+            baseRadii: this.workshopRadii.slice(),
+            currentRadii: this.workshopRadii.slice(),
+            lastPenPt: { theta: outHit.theta, r: startR },
+            lastEmitMs: performance.now()
+          };
+          this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, mode: 'workshop' });
+          canvas.style.cursor = 'grabbing';
+          return;
+        }
+        if (this.workshopTool === 'pen' && xz && (outHit || xz.rNorm <= 1.28)) {
+          this.savedOrbit = { yaw: this.orbitYaw, pitch: this.orbitPitch, radius: this.orbitRadius };
+          this.animateCameraTo(0, 1.48, Math.max(this.orbitRadius, this.workshopLengthM * 1.45), 220);
+          const rStart = Math.max(0.25, Math.min(1.0, xz.rNorm));
+          const next = applyPenStroke(
+            this.workshopRadii,
+            { theta: xz.theta, r: rStart },
+            { theta: xz.theta, r: rStart },
+            this.workshopMirror
+          );
+          this.dragState = {
+            kind: 'pen',
+            theta0: xz.theta,
+            startR: rStart,
+            baseRadii: this.workshopRadii.slice(),
+            currentRadii: next,
+            lastPenPt: { theta: xz.theta, r: rStart },
+            lastEmitMs: performance.now()
+          };
+          this.updateOutlineGeometry(next, false);
+          this.penTrailLine.geometry.setFromPoints([new THREE.Vector3(xz.point.x, 0.012, xz.point.z)]);
+          this.penTrailLine.visible = true;
+          this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, mode: 'workshop' });
+          canvas.style.cursor = 'crosshair';
+          return;
+        }
+      }
+
       const hit = raycastBody(ev.clientX, ev.clientY);
       const wantsBridge = (this.bridgeEditMode || ev.shiftKey) && this.bridgeVisible;
 
@@ -652,6 +1202,9 @@ export class AcousticViewport3D {
         if (this.onStrikeCallback) {
           this.onStrikeCallback(vId, u, v, vel);
         }
+        if (this.workshopMode && this.onWorkshopStrikeCallback) {
+          this.onWorkshopStrikeCallback(vId);
+        }
         return;
       }
 
@@ -660,7 +1213,73 @@ export class AcousticViewport3D {
 
     window.addEventListener('pointermove', (ev) => {
       const entry = this.activePointers.get(ev.pointerId);
-      if (!entry) return;
+      if (!entry) {
+        if (this.workshopMode && this.workshopRadii && !this.dragState) {
+          const hovered = hitTestOutlineScreen(ev.clientX, ev.clientY);
+          this.hoveringOutline = Boolean(hovered);
+          if (hovered) {
+            this.hoverDot.position.copy(hovered.worldPos);
+            this.hoverDot.visible = true;
+            canvas.style.cursor = this.workshopTool === 'pen' ? 'crosshair' : 'grab';
+          } else {
+            this.hoverDot.visible = false;
+            canvas.style.cursor = this.workshopTool === 'pen' ? 'crosshair' : 'default';
+          }
+        }
+        return;
+      }
+
+      if (entry.mode === 'workshop' && this.dragState) {
+        const xz = raycastXzPlane(ev.clientX, ev.clientY);
+        if (!xz) return;
+        const halfL = Math.max(0.06, this.workshopLengthM * 0.5);
+        if (this.dragState.kind === 'clay') {
+          const dirX = Math.sin(this.dragState.theta0);
+          const dirZ = -Math.cos(this.dragState.theta0);
+          const projR = (xz.point.x * dirX + xz.point.z * dirZ) / halfL;
+          const delta = projR - this.dragState.startR;
+          const res = applyClayDrag(
+            this.dragState.baseRadii,
+            this.dragState.theta0,
+            delta,
+            this.workshopSigma,
+            this.workshopMirror
+          );
+          this.workshopHitLimit = res.hitLimit;
+          this.dragState.currentRadii = res.clamped;
+          this.updateOutlineGeometry(res.display, res.hitLimit);
+          const now = performance.now();
+          if (now - this.dragState.lastEmitMs >= 100 && this.onOutlineChangeCallback) {
+            this.dragState.lastEmitMs = now;
+            this.onOutlineChangeCallback(res.clamped.slice(), false);
+          }
+        } else {
+          const rCur = Math.max(0.25, Math.min(1.0, xz.rNorm));
+          const next = applyPenStroke(
+            this.dragState.currentRadii,
+            this.dragState.lastPenPt,
+            { theta: xz.theta, r: rCur },
+            this.workshopMirror
+          );
+          this.dragState.lastPenPt = { theta: xz.theta, r: rCur };
+          this.dragState.currentRadii = next;
+          this.updateOutlineGeometry(next, false);
+          const trailAttr = this.penTrailLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const pts: THREE.Vector3[] = [];
+          for (let i = 0; i < trailAttr.count; i++) {
+            pts.push(new THREE.Vector3(trailAttr.getX(i), trailAttr.getY(i), trailAttr.getZ(i)));
+          }
+          pts.push(new THREE.Vector3(xz.point.x, 0.012, xz.point.z));
+          this.penTrailLine.geometry.dispose();
+          this.penTrailLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+          const now = performance.now();
+          if (now - this.dragState.lastEmitMs >= 100 && this.onOutlineChangeCallback) {
+            this.dragState.lastEmitMs = now;
+            this.onOutlineChangeCallback(next.slice(), false);
+          }
+        }
+        return;
+      }
 
       if (entry.mode === 'bridge') {
         const hit = raycastBody(ev.clientX, ev.clientY);
@@ -697,7 +1316,42 @@ export class AcousticViewport3D {
 
     const endPointer = (ev: PointerEvent) => {
       const entry = this.activePointers.get(ev.pointerId);
-      if (entry?.mode === 'bridge' && this.onBridgeMoveCallback) {
+      if (entry?.mode === 'workshop' && this.dragState) {
+        const ds = this.dragState;
+        this.dragState = null;
+        this.penTrailLine.visible = false;
+        let finalRadii = ds.currentRadii;
+        if (ds.kind === 'pen') {
+          finalRadii = smoothOutline(finalRadii, this.workshopMirror, 2);
+        }
+        this.workshopRadii = finalRadii.slice();
+        if (this.workshopHitLimit && !prefersReducedMotion()) {
+          const displayArr: number[] = [];
+          const posAttr = this.outlineLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const halfL = Math.max(0.06, this.workshopLengthM * 0.5);
+          for (let i = 0; i < OUTLINE_COUNT; i++) {
+            displayArr.push(Math.hypot(posAttr.getX(i), posAttr.getZ(i)) / halfL);
+          }
+          this.springTween = {
+            startRadii: displayArr,
+            targetRadii: finalRadii.slice(),
+            startMs: performance.now(),
+            durationMs: 200
+          };
+        } else {
+          this.workshopHitLimit = false;
+          this.updateOutlineGeometry(finalRadii, false);
+        }
+        if (this.savedOrbit) {
+          const s = this.savedOrbit;
+          this.savedOrbit = null;
+          this.animateCameraTo(s.yaw, s.pitch, s.radius, 260);
+        }
+        canvas.style.cursor = this.workshopTool === 'pen' ? 'crosshair' : 'default';
+        if (this.onOutlineChangeCallback) {
+          this.onOutlineChangeCallback(finalRadii.slice(), true);
+        }
+      } else if (entry?.mode === 'bridge' && this.onBridgeMoveCallback) {
         this.onBridgeMoveCallback(this.bridgeU, this.bridgeV);
       }
       this.activePointers.delete(ev.pointerId);
@@ -710,6 +1364,11 @@ export class AcousticViewport3D {
       'wheel',
       (ev) => {
         ev.preventDefault();
+        if (this.workshopMode && this.hoveringOutline && this.workshopTool === 'clay' && !this.dragState) {
+          this.workshopSigma = Math.max(0.12, Math.min(0.60, this.workshopSigma - Math.sign(ev.deltaY) * 0.03));
+          if (this.onSigmaChangeCallback) this.onSigmaChangeCallback(this.workshopSigma);
+          return;
+        }
         this.orbitRadius = Math.max(0.45, Math.min(4.2, this.orbitRadius + ev.deltaY * 0.0012));
         this.updateCameraTransform();
       },
@@ -729,6 +1388,9 @@ export class AcousticViewport3D {
   private animate = (): void => {
     requestAnimationFrame(this.animate);
     const t = this.clock.getElapsedTime();
+    const dt = Math.min(0.05, Math.max(0, t - this.lastAnimTime));
+    this.lastAnimTime = t;
+    this.scanProgress = Math.min(1.5, this.scanProgress + dt * 2.5);
 
     this.strikeFlash = Math.max(0, this.strikeFlash - 0.025);
     this.activeGlow = Math.max(0, this.activeGlow * 0.94);
@@ -744,15 +1406,58 @@ export class AcousticViewport3D {
     this.bodyMaterial.uniforms.uInspectPhase.value = 0.85 * Math.sin(t * 4.2);
     this.bodyMaterial.uniforms.uStrikeFlash.value = this.strikeFlash;
     this.bodyMaterial.uniforms.uActiveGlow.value = this.activeGlow;
+    this.bodyMaterial.uniforms.uScanProgress.value = this.scanProgress;
+    this.visualModels.applyAcousticEnergy(this.activeGlow, this.strikeFlash);
 
     if (this.stringLines) {
-      const hueColor = new THREE.Color().setRGB(
-        0.22 + 0.14 * this.activeGlow,
-        0.72 + 0.28 * this.activeGlow,
-        0.88 + 0.12 * this.activeGlow
-      );
+      const glow = Math.min(1, this.activeGlow * 0.9);
+      const hueColor = this.stringBaseColor.clone().lerp(new THREE.Color(0x3df2ff), glow);
       this.stringMaterial.color.copy(hueColor);
-      this.stringMaterial.opacity = 0.45 + 0.55 * Math.min(1, this.activeGlow + this.strikeFlash);
+      this.stringMaterial.opacity = 0.55 + 0.45 * Math.min(1, this.activeGlow + this.strikeFlash);
+    }
+
+    // Animate 3D Exciter rig (Hammer / Pluck Pick / Adjustable-Angle Bow / AirJet Streamlines)
+    this.strikeAnimPhase = Math.max(0, this.strikeAnimPhase - dt * 4.5);
+    if (this.hammerPivot.visible) {
+      const impact = Math.sin(this.strikeAnimPhase * Math.PI);
+      const restLift = 0.055;
+      const yLift = restLift * (1.0 - impact) + 0.012;
+      this.hammerPivot.position.set(this.strikeTargetPos.x, this.strikeTargetPos.y + yLift, this.strikeTargetPos.z);
+      this.hammerPivot.rotation.z = -0.32 * (1.0 - impact);
+    }
+    if (this.pluckPickGroup.visible) {
+      const sweep = Math.sin(this.strikeAnimPhase * Math.PI) * 0.032;
+      this.pluckPickGroup.position.set(this.strikeTargetPos.x, this.strikeTargetPos.y + 0.022, this.strikeTargetPos.z + sweep - 0.01);
+      this.pluckPickGroup.rotation.x = 0.35 * sweep * 12;
+    }
+    if (this.bowGroup.visible) {
+      const rad = (this.bowAngleDeg * Math.PI) / 180;
+      const strokeSpeed = 2.8 + this.activeGlow * 7.0;
+      this.bowStrokePhase += dt * strokeSpeed;
+      const strokeAmp = 0.015 + 0.065 * Math.min(1, this.activeGlow * 1.4 + (this.strikeFlash > 0.1 ? 0.5 : 0));
+      const slide = Math.sin(this.bowStrokePhase) * strokeAmp;
+      this.bowGroup.rotation.set(0, rad, 0);
+      this.bowGroup.position.set(
+        this.strikeTargetPos.x + Math.sin(rad) * slide,
+        this.strikeTargetPos.y + 0.018,
+        this.strikeTargetPos.z + Math.cos(rad) * slide
+      );
+      if (this.bowHairMesh) {
+        const m = this.bowHairMesh.material as THREE.MeshStandardMaterial;
+        m.emissive.setRGB(0.08 + 0.16 * this.activeGlow, 0.25 + 0.45 * this.activeGlow, 0.32 + 0.5 * this.activeGlow);
+      }
+    }
+    if (this.airGroup.visible) {
+      const flowSpeed = 3.2 + this.activeGlow * 10.0;
+      const jetTilt = (this.exciterHardness - 0.5) * 0.45;
+      this.airGroup.position.set(this.strikeTargetPos.x, this.strikeTargetPos.y + 0.012, this.strikeTargetPos.z);
+      this.airGroup.rotation.z = jetTilt;
+      this.airStreams.forEach((s, idx) => {
+        const phase = (t * flowSpeed + idx * 0.42) % 1.0;
+        s.position.x = -0.05 + phase * 0.12;
+        const m = s.material as THREE.MeshBasicMaterial;
+        m.opacity = (0.18 + 0.72 * Math.min(1, this.activeGlow + this.strikeFlash)) * Math.sin(phase * Math.PI);
+      });
     }
 
     if (this.strikeMarker.visible) {
@@ -760,6 +1465,34 @@ export class AcousticViewport3D {
       mat.opacity = 0.25 + 0.75 * this.strikeFlash;
       const s = 1.0 + (1.0 - this.strikeFlash) * 1.4;
       this.strikeMarker.scale.set(s, s, s);
+    }
+
+    if (this.cameraTween) {
+      const tw = this.cameraTween;
+      const rawT = Math.min(1, (performance.now() - tw.startMs) / Math.max(1, tw.durationMs));
+      const ease = 1 - Math.pow(1 - rawT, 3);
+      this.orbitYaw = tw.startYaw + (tw.targetYaw - tw.startYaw) * ease;
+      this.orbitPitch = tw.startPitch + (tw.targetPitch - tw.startPitch) * ease;
+      this.orbitRadius = tw.startRadius + (tw.targetRadius - tw.startRadius) * ease;
+      this.updateCameraTransform();
+      if (rawT >= 1) this.cameraTween = null;
+    }
+
+    if (this.springTween) {
+      const sp = this.springTween;
+      const rawT = Math.min(1, (performance.now() - sp.startMs) / Math.max(1, sp.durationMs));
+      const ease = 1 - Math.pow(1 - rawT, 3);
+      const interp = sp.startRadii.map((v, i) => v + (sp.targetRadii[i] - v) * ease);
+      this.updateOutlineGeometry(interp, rawT < 1);
+      if (rawT >= 1) {
+        this.springTween = null;
+        this.workshopHitLimit = false;
+        this.updateOutlineGeometry(sp.targetRadii, false);
+      }
+    }
+
+    if (this.solveRingMesh.visible) {
+      this.solveRingMesh.rotation.y += dt * 4.5;
     }
 
     this.renderer.render(this.scene, this.camera);

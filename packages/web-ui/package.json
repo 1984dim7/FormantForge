@@ -5,14 +5,16 @@
   "type": "module",
   "scripts": {
     "sync:instruments": "node scripts/sync-instruments.mjs",
-    "predev": "node scripts/sync-instruments.mjs",
+    "sync:models": "node scripts/sync-models.mjs",
+    "predev": "node scripts/sync-instruments.mjs && node scripts/sync-models.mjs",
     "dev": "vite --port 5173",
-    "prebuild": "node scripts/sync-instruments.mjs",
+    "prebuild": "node scripts/sync-instruments.mjs && node scripts/sync-models.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "^5.3.0",
+    "@fontsource/stix-two-text": "^5.3.0",
     "three": "^0.170.0"
   },
   "devDependencies": {

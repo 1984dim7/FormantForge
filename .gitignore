@@ -16,3 +16,7 @@ packages/web-ui/dist/
 .idea/
 *.xcuserstate
 xcuserdata/
+
+# Local scratch & raw source archives
+SamsSimpleInstruments.zip
+docs/brand/

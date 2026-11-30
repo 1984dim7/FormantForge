@@ -1,4 +1,5 @@
 import {
+  CaptureResult,
   FactoryPresetItem,
   FormantBridge,
   InstrumentSpecJson,
@@ -39,6 +40,8 @@ export class NativeHostBridge implements FormantBridge {
   private solvedCb: ((bundle: SolvedMeshBundle) => void) | null = null;
   private pendingInitResolve: ((res: { presets: FactoryPresetItem[]; audioReady: boolean }) => void) | null = null;
   private pendingSolveResolve: ((bundle: SolvedMeshBundle) => void) | null = null;
+  private pendingCaptureResolve: ((res: CaptureResult) => void) | null = null;
+  private pendingWavResolve: ((res: { blob: Blob; sampleRate: number; frames: number } | null) => void) | null = null;
 
   /** Desktop hosts can resize their window; on iOS the system owns the size, so this stays undefined. */
   readonly requestWindowSize?: (width: number, height: number) => void;
@@ -75,8 +78,33 @@ export class NativeHostBridge implements FormantBridge {
           activeModeCount: msg.payload.activeModeCount || 0,
           lastStrikeVertex: msg.payload.lastStrikeVertex || 0,
           strikeFlash: msg.payload.strikeFlash || 0,
-          peakLevel: msg.payload.peakLevel || 0
+          peakLevel: msg.payload.peakLevel || 0,
+          waveform: msg.payload.waveform ? new Float32Array(msg.payload.waveform) : undefined
         });
+      } else if (msg.type === 'capture-result' && this.pendingCaptureResolve) {
+        const res = msg.payload || {};
+        this.pendingCaptureResolve({
+          frames: Number(res.frames) || 0,
+          sampleRate: Number(res.sampleRate) || 48000,
+          rootNote: Number(res.rootNote) || 60,
+          durationSec: Number(res.durationSec) || 0
+        });
+        this.pendingCaptureResolve = null;
+      } else if (msg.type === 'sampler-wav' && this.pendingWavResolve) {
+        const res = msg.payload || {};
+        if (res.ok && typeof res.wavBase64 === 'string' && res.wavBase64.length > 0) {
+          const bin = atob(res.wavBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          this.pendingWavResolve({
+            blob: new Blob([bytes], { type: 'audio/wav' }),
+            sampleRate: Number(res.sampleRate) || 48000,
+            frames: Number(res.frames) || 0
+          });
+        } else {
+          this.pendingWavResolve(null);
+        }
+        this.pendingWavResolve = null;
       }
     };
 
@@ -137,7 +165,8 @@ export class NativeHostBridge implements FormantBridge {
 
   applyAllParams(synth: SynthParamsJson): void {
     (Object.keys(PARAM_ID_MAP) as Array<keyof SynthParamsJson>).forEach((k) => {
-      this.setParam(k, synth[k]);
+      const val = synth[k];
+      if (val !== undefined) this.setParam(k, val);
     });
   }
 
@@ -159,6 +188,20 @@ export class NativeHostBridge implements FormantBridge {
 
   allNotesOff(): void {
     this.sendToHost('all-notes-off', {});
+  }
+
+  async captureSweetSpot(rootNote: number, velocity = 0.92): Promise<CaptureResult> {
+    return new Promise((resolve) => {
+      this.pendingCaptureResolve = resolve;
+      this.sendToHost('capture-sweet-spot', { rootNote, velocity });
+    });
+  }
+
+  async exportCapturedWav(): Promise<{ blob: Blob; sampleRate: number; frames: number } | null> {
+    return new Promise((resolve) => {
+      this.pendingWavResolve = resolve;
+      this.sendToHost('export-sampler-wav', {});
+    });
   }
 
   onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void {
