@@ -108,6 +108,9 @@ AudioEngine::AudioEngine() {
     for (int i = 0; i < kNumBankSlots; ++i) {
         bankSlots_[static_cast<size_t>(i)] = std::make_unique<ModalBankData>();
     }
+    samplerSlots_[0] = std::make_unique<SamplerBuffer>();
+    samplerSlots_[1] = std::make_unique<SamplerBuffer>();
+    captureVoice_ = std::make_unique<Voice>();
     paramBuffers_[0] = SynthParams{};
     paramBuffers_[1] = SynthParams{};
     resetExpression();
@@ -171,6 +174,7 @@ void AudioEngine::retuneWaveguides(Voice& v) noexcept {
     const float ratio = std::exp2(v.bendSm / 12.0f);
     v.stringA.retune(ratio);
     v.stringB.retune(ratio);
+    if (v.useStringC) v.stringC.retune(ratio);
     v.bore.retune(ratio);
     v.appliedBend = v.bendSm;
 }
@@ -180,16 +184,266 @@ void AudioEngine::prepare(double sampleRate) noexcept {
     crossfadeTotal_ = std::max(64, static_cast<int>(0.012 * sampleRate_));
     crossfadeRemaining_ = 0;
     dcInL_ = dcOutL_ = dcInR_ = dcOutR_ = 0.0f;
+    limiterEnv_ = 0.0f;
     sharedBridgeVel_ = 0.0f;
+    bridgeRawSum_ = 0.0f;
+    waveRing_.fill(0.0f);
+    waveWritePos_ = 0;
+    space_.prepare(sampleRate_);
     resetExpression();
     for (auto& v : voices_) {
         v.active = false;
         v.held = false;
         v.sustained = false;
+        v.ownBridge = 0.0f;
+        v.isSamplerVoice = false;
+        v.samplePos = 0.0;
+        v.envGain = 0.0f;
+        v.useStringC = false;
+        v.hammerHpIn = v.hammerHpOut = v.hammerLpState = 0.0f;
         v.modal.clearState();
         v.stringA.reset();
         v.stringB.reset();
+        v.stringC.reset();
     }
+}
+
+const SamplerBuffer& AudioEngine::getPublishedSamplerBuffer() const noexcept {
+    int idx = publishedSamplerSlot_.load(std::memory_order_acquire);
+    return *samplerSlots_[static_cast<size_t>(idx)];
+}
+
+int AudioEngine::captureSweetSpot(int rootNote, float velocity) noexcept {
+    const int bankIdx = publishedBankSlot_.load(std::memory_order_acquire);
+    const ModalBankData& bank = *bankSlots_[static_cast<size_t>(bankIdx)];
+    if (bank.numModes <= 0 || !captureVoice_) return 0;
+
+    const SynthParams baseP = getSynthParams();
+    SynthParams effP = baseP;
+    effP.playMode = 0;
+    effP.roomMix = 0.0f;
+
+    const int clampedRoot = std::clamp(rootNote, 24, 108);
+    const float vel = std::clamp(std::isfinite(velocity) ? velocity : 0.90f, 0.1f, 1.0f);
+    const double targetFreq = 440.0 * std::pow(2.0, (static_cast<double>(clampedRoot) - 69.0) / 12.0);
+    const double sr = std::max(sampleRate_, 8000.0);
+    const double dt = 1.0 / sr;
+
+    Voice& cv = *captureVoice_;
+    cv.active = true;
+    cv.held = true;
+    cv.sustained = false;
+    cv.midiNote = clampedRoot;
+    cv.strikeVertex = -1;
+    cv.velocity = vel;
+    cv.pressureTarget = cv.pressureSm = 1.0f;
+    cv.bendTarget = cv.bendSm = 0.0f;
+    cv.modalBend = 0.0f;
+    cv.appliedBend = 0.0f;
+    cv.slideU = -1.0f;
+    cv.noiseRng = 0x5A17C0DEu;
+    cv.breathEnv = 0.0f;
+    cv.bowEnv = 0.0f;
+    cv.modal.clearState();
+    configureVoiceBank(cv, bank, effP, targetFreq);
+
+    if (effP.excitation == ExcitationType::Hammer) {
+        cv.hammer.trigger(vel, effP.hammerHardness, effP.rollRate);
+        cv.pluckRemaining = 0.0f;
+    } else if (effP.excitation == ExcitationType::Pluck) {
+        cv.hammer.cancel();
+        cv.pluckRemaining = vel * 1.55f;
+        cv.pluckDecay = 0.78f + 0.15f * (1.0f - effP.hammerHardness);
+    } else {
+        cv.hammer.cancel();
+        cv.pluckRemaining = 0.0f;
+    }
+
+    cv.stringA.reset();
+    cv.stringB.reset();
+    cv.stringC.reset();
+    cv.useStringC = false;
+    cv.hammerHpIn = cv.hammerHpOut = cv.hammerLpState = 0.0f;
+    cv.bore.reset();
+
+    const bool isWind = (effP.excitation == ExcitationType::AirJet || effP.excitation == ExcitationType::SingleReed);
+    const bool isReed = (effP.excitation == ExcitationType::SingleReed);
+    if (isWind) {
+        cv.bore.configure(targetFreq, sr, isReed, effP.dampingScale);
+    } else if (effP.stringMix > 0.001f) {
+        if (effP.excitation == ExcitationType::Hammer) {
+            float pianoInharm = std::clamp(
+                effP.stringInharmonicity * static_cast<float>(0.65 + 0.55 * std::clamp((targetFreq - 120.0) / 1400.0, 0.0, 1.4)),
+                0.0f, 1.0f);
+            double detunePos = std::pow(2.0, (effP.unisonDetune * 6.5) / 1200.0);
+            double detuneNeg = std::pow(2.0, (-effP.unisonDetune * 5.3) / 1200.0);
+            cv.stringA.configure(targetFreq, sr, pianoInharm, effP.dampingScale * 3.8f);
+            cv.stringB.configure(targetFreq * detunePos, sr, pianoInharm, effP.dampingScale * 0.58f);
+            if (clampedRoot >= 42) {
+                cv.useStringC = true;
+                cv.stringC.configure(targetFreq * detuneNeg, sr, pianoInharm, effP.dampingScale * 0.54f);
+            }
+        } else {
+            double detuneRatio = std::pow(2.0, (effP.unisonDetune * 6.5) / 1200.0);
+            cv.stringA.configure(targetFreq, sr, effP.stringInharmonicity, effP.dampingScale * 1.15f);
+            cv.stringB.configure(targetFreq * detuneRatio, sr, effP.stringInharmonicity, effP.dampingScale * 0.68f);
+            if (effP.excitation == ExcitationType::Pluck) {
+                const float pluckPos = std::clamp(effP.strikeU * 0.45f + 0.08f, 0.08f, 0.42f);
+                cv.stringA.triggerPluck(vel * 0.82f, effP.hammerHardness, pluckPos, cv.noiseRng);
+                cv.stringB.triggerPluck(vel * 0.56f, effP.hammerHardness * 0.85f,
+                                        std::clamp(pluckPos + 0.03f, 0.08f, 0.45f), cv.noiseRng);
+                cv.pluckRemaining = vel * 0.25f;
+            }
+        }
+    }
+
+    const int curSlot = publishedSamplerSlot_.load(std::memory_order_acquire);
+    const int writeSlot = 1 - curSlot;
+    SamplerBuffer& dst = *samplerSlots_[static_cast<size_t>(writeSlot)];
+    dst.valid = false;
+    dst.sampleRate = sr;
+    dst.rootNote = clampedRoot;
+
+    const int maxFrames = std::clamp(static_cast<int>(sr * 2.5), 1024, kSamplerMaxFrames);
+    const int minFrames = std::min(maxFrames, static_cast<int>(sr * 0.40));
+    const int windReleaseAt = static_cast<int>(sr * 1.65);
+    const bool continuousExciter = isWind || (effP.excitation == ExcitationType::Bow);
+
+    const float stringMix = std::clamp(effP.stringMix, 0.0f, 1.0f);
+    const float bodyDirectMix = (effP.excitation == ExcitationType::Pluck && stringMix > 0.05f)
+        ? ((1.0f - stringMix) * 0.50f + 0.02f)
+        : ((effP.excitation == ExcitationType::Hammer && stringMix > 0.05f)
+            ? ((1.0f - stringMix) * 0.72f + 0.06f)
+            : (1.0f - 0.62f * stringMix));
+    const float nonlin = std::clamp(effP.nonlinearity, 0.0f, 1.0f);
+    const float masterGain = std::clamp(effP.masterGain, 0.05f, 1.5f);
+
+    float capDcInL = 0.0f, capDcOutL = 0.0f, capDcInR = 0.0f, capDcOutR = 0.0f;
+    const float dcR = 0.9982f;
+    float maxAbs = 1e-6f;
+    double winSq = 0.0;
+    int captured = 0;
+
+    for (int n = 0; n < maxFrames; ++n) {
+        if (continuousExciter && n >= windReleaseAt) cv.held = false;
+
+        float force = 0.0f;
+        float directStrL = 0.0f;
+        float directStrR = 0.0f;
+        float bodyInputForce = 0.0f;
+
+        if (isWind) {
+            float targetBreath = cv.held ? vel : 0.0f;
+            cv.breathEnv += (targetBreath - cv.breathEnv) * (targetBreath > cv.breathEnv ? 0.0045f : 0.0018f);
+            cv.noiseRng ^= cv.noiseRng << 13;
+            cv.noiseRng ^= cv.noiseRng >> 17;
+            cv.noiseRng ^= cv.noiseRng << 5;
+            float noise = (static_cast<float>(cv.noiseRng & 0xFFFFu) / 32768.0f) - 1.0f;
+            float wallFb = (cv.modal.numModes > 0) ? (cv.modal.im[0] * 0.015f * stringMix) : 0.0f;
+            float boreOut = cv.bore.processSample(isReed, cv.breathEnv, effP.hammerHardness, noise, wallFb);
+            bodyInputForce = boreOut * (0.20f + 0.45f * stringMix);
+            directStrL = boreOut * (0.44f - 0.14f * stringMix);
+            directStrR = directStrL;
+        } else {
+            if (effP.excitation == ExcitationType::Hammer) {
+                force = cv.hammer.step(dt);
+            } else if (effP.excitation == ExcitationType::Pluck) {
+                if (cv.pluckRemaining > 1e-5f) {
+                    force = cv.pluckRemaining;
+                    cv.pluckRemaining *= cv.pluckDecay;
+                }
+            } else {
+                float bodyVel = 0.0f;
+                int bowModes = std::min(cv.modal.numModes, 4);
+                for (int bm = 0; bm < bowModes; ++bm) {
+                    bodyVel += (cv.modal.im[static_cast<size_t>(bm)] - cv.modal.re[static_cast<size_t>(bm)]) * 24.0f;
+                }
+                float rosin = 0.04f * std::sin(static_cast<float>(n) * 0.37f + 1.1f);
+                force = computeBowForce(vel, effP.hammerHardness, bodyVel + rosin, cv.bowEnv, cv.held);
+            }
+            bodyInputForce = force * bodyDirectMix;
+
+            if (stringMix > 0.001f) {
+                float strIn = force * 0.45f;
+                if (effP.excitation == ExcitationType::Pluck) {
+                    strIn = 0.0f;
+                } else if (effP.excitation == ExcitationType::Hammer) {
+                    float hDrive = force - cv.hammerHpIn + 0.96f * cv.hammerHpOut;
+                    cv.hammerHpIn = force;
+                    cv.hammerHpOut = hDrive;
+                    cv.hammerLpState += 0.10f * (hDrive - cv.hammerLpState);
+                    float velBright = 0.18f + 0.82f * vel * vel;
+                    strIn = (velBright * hDrive + (1.0f - velBright) * cv.hammerLpState) * 1.65f;
+                }
+                const bool strDamped = !cv.held && !(effP.excitation == ExcitationType::Hammer && clampedRoot >= 88);
+                float sA = cv.stringA.processSample(strIn, 0.0f, strDamped, 0.0f);
+                float sB = cv.stringB.processSample(strIn, 0.0f, strDamped, 0.0f);
+                float sC = cv.useStringC ? cv.stringC.processSample(strIn, 0.0f, strDamped, 0.0f) : 0.0f;
+                float bridgeForce = cv.useStringC ? (0.44f * sA + 0.30f * sB + 0.26f * sC) : (0.62f * sA + 0.38f * sB);
+                const float bridgeToBody = (effP.excitation == ExcitationType::Pluck) ? 3.40f
+                    : ((effP.excitation == ExcitationType::Hammer && stringMix > 0.05f) ? 2.10f : 0.95f);
+                const float directStrMix = (effP.excitation == ExcitationType::Pluck) ? 1.05f
+                    : ((effP.excitation == ExcitationType::Hammer && stringMix > 0.05f) ? 0.72f : 0.48f);
+                bodyInputForce += bridgeForce * stringMix * bridgeToBody;
+                if (cv.useStringC) {
+                    directStrL = (0.46f * sA + 0.36f * sB + 0.18f * sC) * stringMix * directStrMix;
+                    directStrR = (0.46f * sA + 0.18f * sB + 0.36f * sC) * stringMix * directStrMix;
+                } else {
+                    directStrL = (0.64f * sA + 0.36f * sB) * stringMix * directStrMix;
+                    directStrR = (0.36f * sA + 0.64f * sB) * stringMix * directStrMix;
+                }
+            }
+        }
+
+        float ampSq = cv.modal.im[0] * cv.modal.im[0] + cv.modal.re[0] * cv.modal.re[0];
+        float pitchShift = (nonlin > 0.001f) ? std::min(ampSq * nonlin * 0.06f, 0.015f) : 0.0f;
+        float bL = 0.0f, bR = 0.0f, dummyE = 0.0f;
+        cv.modal.stepSample(bodyInputForce, pitchShift, bL, bR, dummyE);
+
+        float rawL = (bL + directStrL) * masterGain;
+        float rawR = (bR + directStrR) * masterGain;
+        if (!std::isfinite(rawL)) rawL = 0.0f;
+        if (!std::isfinite(rawR)) rawR = 0.0f;
+
+        float dcL = rawL - capDcInL + dcR * capDcOutL;
+        capDcInL = rawL; capDcOutL = dcL;
+        float dcRVal = rawR - capDcInR + dcR * capDcOutR;
+        capDcInR = rawR; capDcOutR = dcRVal;
+
+        dst.left[static_cast<size_t>(n)] = dcL;
+        dst.right[static_cast<size_t>(n)] = dcRVal;
+        maxAbs = std::max(maxAbs, std::max(std::abs(dcL), std::abs(dcRVal)));
+        winSq += 0.5 * (static_cast<double>(dcL) * dcL + static_cast<double>(dcRVal) * dcRVal);
+        captured = n + 1;
+
+        if ((n & 1023) == 1023) {
+            const float winRms = static_cast<float>(std::sqrt(winSq / 1024.0));
+            winSq = 0.0;
+            if (n >= minFrames && winRms < maxAbs * 0.00025f) {
+                break;
+            }
+        }
+    }
+
+    const float norm = (maxAbs > 1e-5f) ? (0.86f / maxAbs) : 0.0f;
+    const int fadeLen = std::min(256, captured / 4);
+    for (int i = 0; i < captured; ++i) {
+        float g = norm;
+        if (i >= captured - fadeLen && fadeLen > 0) {
+            g *= static_cast<float>(captured - i) / static_cast<float>(fadeLen);
+        }
+        dst.left[static_cast<size_t>(i)] *= g;
+        dst.right[static_cast<size_t>(i)] *= g;
+    }
+
+    dst.numFrames = captured;
+    dst.loopStart = std::clamp(static_cast<int>(captured * 0.25), 32, std::max(33, captured - 64));
+    dst.loopEnd = std::clamp(static_cast<int>(captured * 0.82), dst.loopStart + 32, std::max(dst.loopStart + 33, captured - 4));
+    dst.valid = (captured >= 64);
+    cv.active = false;
+
+    publishedSamplerSlot_.store(writeSlot, std::memory_order_release);
+    return captured;
 }
 
 ModalBankData& AudioEngine::acquireStagingSlot() noexcept {
@@ -333,14 +587,26 @@ void AudioEngine::drainEvents() noexcept {
                 break;
             case EventType::AllNotesOff:
                 resetExpression();
+                limiterEnv_ = 0.0f;
                 sharedBridgeVel_ = 0.0f;
+                bridgeRawSum_ = 0.0f;
+                waveRing_.fill(0.0f);
+                waveWritePos_ = 0;
+                space_.reset();
                 for (auto& v : voices_) {
                     v.active = false;
                     v.held = false;
                     v.sustained = false;
+                    v.ownBridge = 0.0f;
+                    v.isSamplerVoice = false;
+                    v.samplePos = 0.0;
+                    v.envGain = 0.0f;
+                    v.useStringC = false;
+                    v.hammerHpIn = v.hammerHpOut = v.hammerLpState = 0.0f;
                     v.modal.clearState();
                     v.stringA.reset();
                     v.stringB.reset();
+                    v.stringC.reset();
                 }
                 break;
         }
@@ -352,7 +618,12 @@ void AudioEngine::configureVoiceBank(Voice& v,
                                      const SynthParams& p,
                                      double targetFreq) noexcept {
     double baseRef = std::max(bank.meanFreqHz, 40.0);
-    double pitchScale = p.pitchTracked ? (targetFreq / baseRef) : 1.0;
+    // For string-driven instruments (guitar, harp, piano), strings track pitch while the 3D wooden
+    // body preserves its true fixed acoustic formants (Helmholtz A0, T(1,1), B(1,1)) across all notes.
+    const bool hasCoupledStrings = (p.stringMix > 0.05f &&
+                                    p.excitation != ExcitationType::AirJet &&
+                                    p.excitation != ExcitationType::SingleReed);
+    double pitchScale = (!hasCoupledStrings && p.pitchTracked) ? (targetFreq / baseRef) : 1.0;
     pitchScale = std::clamp(pitchScale, 0.15, 6.0);
     v.pitchScale = static_cast<float>(pitchScale);
 
@@ -371,7 +642,7 @@ void AudioEngine::configureVoiceBank(Voice& v,
     const float* spatialRow = &bank.spatialGains[static_cast<size_t>(slot) * kMaxModes];
     double dt = 1.0 / sampleRate_;
     double nyquist = sampleRate_ * 0.46;
-    double dampMult = std::clamp(static_cast<double>(p.dampingScale), 0.12, 4.0);
+    double dampMult = std::clamp(static_cast<double>(p.dampingScale), 0.12, 4.0) * (hasCoupledStrings ? 1.9 : 1.0);
     double brightTilt = (static_cast<double>(p.brightness) - 0.5) * 2.0;
 
     double maxAbsG = 1e-6;
@@ -385,7 +656,7 @@ void AudioEngine::configureVoiceBank(Voice& v,
         maxAbsG = std::max(maxAbsG, g);
         validCount++;
     }
-    double normGain = 0.075 / maxAbsG;
+    double normGain = 0.058 / maxAbsG;
 
     v.bridgeW.fill(0.0f);
     float maxBridge = 1e-9f;
@@ -404,6 +675,11 @@ void AudioEngine::configureVoiceBank(Voice& v,
         double omega = kTwoPi * f;
         double dRate = static_cast<double>(bank.dampingRate[static_cast<size_t>(m)]) *
                        dampMult * std::pow(pitchScale, 0.45);
+        if (hasCoupledStrings) {
+            double bodyZeta = 0.028 * dampMult; // Q ~= 14..18 -> realistic wood radiation & no howling
+            double minBodyDRate = omega * std::clamp(bodyZeta, 0.014, 0.095);
+            dRate = std::max(dRate, minBodyDRate);
+        }
         dRate = std::clamp(dRate, 0.14, omega * 0.25);
 
         double decay = std::exp(-dRate * dt);
@@ -413,6 +689,10 @@ void AudioEngine::configureVoiceBank(Voice& v,
         double freqRatio = std::max(f / std::max(targetFreq, 40.0), 0.25);
         double tilt = std::clamp(std::pow(freqRatio, 0.36 * brightTilt), 0.15, 3.5);
         double velScale = normGain * tilt / std::sqrt(std::max(f / 440.0, 0.35));
+        if (hasCoupledStrings) {
+            // Normalize driven steady-state resonator gain so no single body mode screams (+30dB) on C/F
+            velScale *= (1.0 - decay) * 38.0;
+        }
 
         double sp = static_cast<double>(spatialRow[m]);
         if (p.stringMix > 0.01f) {
@@ -482,13 +762,16 @@ void AudioEngine::handleNoteOn(int midiNote, float velocity, int explicitVertexI
 
     const SynthParams p = getSynthParams();
     SynthParams effP = p;
-    if (forceFixedPitch) effP.pitchTracked = false;
+    if (forceFixedPitch || p.playMode == 1) effP.pitchTracked = false;
 
-    double targetFreq = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0 + pitchBendSemitones_) / 12.0);
+    const int effNote = (p.playMode == 1 && explicitVertexId < 0) ? p.samplerRoot : midiNote;
+    double targetFreq = 440.0 * std::pow(2.0, (static_cast<double>(effNote) - 69.0 + pitchBendSemitones_) / 12.0);
 
     chosen->active = true;
     chosen->held = !forceFixedPitch;
     chosen->sustained = sustainDown_;
+    bridgeRawSum_ -= chosen->ownBridge;
+    chosen->ownBridge = 0.0f;
     chosen->midiNote = midiNote;
     chosen->strikeVertex = explicitVertexId;
     chosen->velocity = velocity;
@@ -496,6 +779,10 @@ void AudioEngine::handleNoteOn(int midiNote, float velocity, int explicitVertexI
     chosen->energy = velocity;
     chosen->breathEnv = 0.0f;
     chosen->bowEnv = 0.0f;
+    chosen->isSamplerVoice = false;
+    chosen->samplePos = 0.0;
+    chosen->sampleRateRatio = 1.0;
+    chosen->envGain = 0.0f;
     chosen->rollHand = 1; // first stroke was the lead hand; next re-trigger is the other hand
     chosen->rollTimer = (p.rollRate > HammerExciter::kRollThresholdHz) ? 1.0f / p.rollRate : 0.0f;
     chosen->bankSlotIndex = currentAudioSlot_;
@@ -514,7 +801,36 @@ void AudioEngine::handleNoteOn(int midiNote, float velocity, int explicitVertexI
         chosen->bendTarget = chosen->bendSm = bd;
         chosen->modalBend = bd;
         chosen->appliedBend = 0.0f;
-        chosen->slideU = (explicitVertexId < 0) ? quantiseSlide(sl) : -1.0f;
+        if (p.playMode == 1 && explicitVertexId < 0) {
+            // Mode 1 (Spatial Percussion): sweep strike location across surface (Edge -> Center -> Rim)
+            const float mappedU = std::clamp((static_cast<float>(midiNote) - 36.0f) / 48.0f, 0.06f, 0.94f);
+            chosen->slideU = quantiseSlide(mappedU);
+            effP.hammerHardness = std::clamp(p.hammerHardness * (0.75f + 0.50f * mappedU), 0.05f, 1.0f);
+        } else {
+            chosen->slideU = (explicitVertexId < 0) ? quantiseSlide(sl) : -1.0f;
+        }
+    }
+
+    // Mode 2 (Forge -> Sampler): playback captured sweet-spot buffer across all 88 keys
+    const SamplerBuffer& sb = *samplerSlots_[static_cast<size_t>(currentSamplerSlot_)];
+    if (p.playMode == 2 && sb.valid && sb.numFrames >= 64) {
+        chosen->isSamplerVoice = true;
+        chosen->samplePos = 0.0;
+        const double semiDelta = static_cast<double>(midiNote - p.samplerRoot) + pitchBendSemitones_;
+        chosen->sampleRateRatio = (sb.sampleRate / std::max(sampleRate_, 8000.0)) * std::pow(2.0, semiDelta / 12.0);
+        const float atkSamps = std::max(1.0f, std::clamp(p.samplerAttack, 0.001f, 0.5f) * static_cast<float>(sampleRate_));
+        const float relSamps = std::max(16.0f, std::clamp(p.samplerRelease, 0.02f, 3.0f) * static_cast<float>(sampleRate_));
+        chosen->envAttackStep = 1.0f / atkSamps;
+        chosen->envReleaseMul = std::exp(-5.5f / relSamps);
+        chosen->envGain = (atkSamps <= 2.0f) ? 1.0f : 0.0f;
+        chosen->hammer.cancel();
+        chosen->pluckRemaining = 0.0f;
+        chosen->stringA.reset();
+        chosen->stringB.reset();
+        chosen->stringC.reset();
+        chosen->useStringC = false;
+        chosen->bore.reset();
+        return;
     }
 
     configureVoiceBank(*chosen, bank, effP, targetFreq);
@@ -535,14 +851,45 @@ void AudioEngine::handleNoteOn(int midiNote, float velocity, int explicitVertexI
 
     chosen->stringA.reset();
     chosen->stringB.reset();
+    chosen->stringC.reset();
+    chosen->useStringC = false;
+    chosen->hammerHpIn = 0.0f;
+    chosen->hammerHpOut = 0.0f;
+    chosen->hammerLpState = 0.0f;
     chosen->bore.reset();
     if (p.excitation == ExcitationType::AirJet || p.excitation == ExcitationType::SingleReed) {
         bool isReed = (p.excitation == ExcitationType::SingleReed);
         chosen->bore.configure(targetFreq, sampleRate_, isReed, p.dampingScale);
     } else if (p.stringMix > 0.001f) {
-        double detuneRatio = std::pow(2.0, (p.unisonDetune * 6.5) / 1200.0);
-        chosen->stringA.configure(targetFreq, sampleRate_, p.stringInharmonicity, p.dampingScale);
-        chosen->stringB.configure(targetFreq * detuneRatio, sampleRate_, p.stringInharmonicity, p.dampingScale);
+        if (p.excitation == ExcitationType::Hammer) {
+            // Concert Grand Trichord Unison & Weinreich Double Decay:
+            // Pitch-dependent stiffness stretching + prompt vertical polarization (stringA, faster decay)
+            // vs parallel horizontal polarization (stringB, stringC, slower aftersound tail).
+            float pianoInharm = std::clamp(
+                p.stringInharmonicity * static_cast<float>(0.65 + 0.55 * std::clamp((targetFreq - 120.0) / 1400.0, 0.0, 1.4)),
+                0.0f, 1.0f);
+            double detunePos = std::pow(2.0, (p.unisonDetune * 6.5) / 1200.0);
+            double detuneNeg = std::pow(2.0, (-p.unisonDetune * 5.3) / 1200.0);
+            chosen->stringA.configure(targetFreq, sampleRate_, pianoInharm, p.dampingScale * 3.8f);
+            chosen->stringB.configure(targetFreq * detunePos, sampleRate_, pianoInharm, p.dampingScale * 0.58f);
+            if (midiNote >= 42) {
+                chosen->useStringC = true;
+                chosen->stringC.configure(targetFreq * detuneNeg, sampleRate_, pianoInharm, p.dampingScale * 0.54f);
+            }
+        } else {
+            // Orthogonal dual-polarization string coupling (Guitar / Bowed Strings):
+            double detuneRatio = std::pow(2.0, (p.unisonDetune * 6.5) / 1200.0);
+            chosen->stringA.configure(targetFreq, sampleRate_, p.stringInharmonicity, p.dampingScale * 1.15f);
+            chosen->stringB.configure(targetFreq * detuneRatio, sampleRate_, p.stringInharmonicity, p.dampingScale * 0.68f);
+            if (p.excitation == ExcitationType::Pluck) {
+                const float pluckPos = std::clamp(p.strikeU * 0.45f + 0.08f, 0.08f, 0.42f);
+                chosen->stringA.triggerPluck(velocity * 0.82f, p.hammerHardness, pluckPos, chosen->noiseRng);
+                chosen->stringB.triggerPluck(velocity * 0.56f, p.hammerHardness * 0.85f,
+                                             std::clamp(pluckPos + 0.03f, 0.08f, 0.45f), chosen->noiseRng);
+                // Subtle pick-on-body transient rather than raw impulse dominating the string
+                chosen->pluckRemaining = velocity * 0.25f;
+            }
+        }
     }
     if (std::abs(chosen->bendSm) > 1e-6f) retuneWaveguides(*chosen);
 
@@ -555,7 +902,8 @@ void AudioEngine::handleNoteOn(int midiNote, float velocity, int explicitVertexI
 float AudioEngine::voiceStringEnergy(int midiNote) const noexcept {
     for (const auto& v : voices_) {
         if (v.active && v.midiNote == midiNote) {
-            return v.stringA.loopEnergy() + v.stringB.loopEnergy();
+            return v.stringA.loopEnergy() + v.stringB.loopEnergy()
+                 + (v.useStringC ? v.stringC.loopEnergy() : 0.0f);
         }
     }
     return 0.0f;
@@ -567,6 +915,7 @@ void AudioEngine::silenceVoice(int midiNote) noexcept {
             v.modal.clearState();
             v.stringA.reset();
             v.stringB.reset();
+            v.stringC.reset();
             v.hammer.cancel();
             v.pluckRemaining = 0.0f;
         }
@@ -602,7 +951,7 @@ void AudioEngine::handleNoteOff(int midiNote, int midiChannel) noexcept {
 void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept {
     if (!outL || !outR || numFrames <= 0) return;
 
-    // Check if FEM background worker published a new ModalBankData slot
+    // Check if FEM or Sweet-Spot Sampler worker published a new slot
     int latestSlot = publishedBankSlot_.load(std::memory_order_acquire);
     if (latestSlot != currentAudioSlot_) {
         currentAudioSlot_ = latestSlot;
@@ -610,16 +959,21 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
         const ModalBankData& newBank = *bankSlots_[static_cast<size_t>(currentAudioSlot_)];
         const SynthParams curP = getSynthParams();
         for (auto& v : voices_) {
-            if (v.active && newBank.numModes > 0) {
+            if (v.active && !v.isSamplerVoice && newBank.numModes > 0) {
                 double f = 440.0 * std::pow(2.0, (static_cast<double>(v.midiNote) - 69.0 + pitchBendSemitones_) / 12.0);
                 configureVoiceBank(v, newBank, curP, f);
                 v.bankSlotIndex = currentAudioSlot_;
             }
         }
     }
+    int latestSampSlot = publishedSamplerSlot_.load(std::memory_order_acquire);
+    if (latestSampSlot != currentSamplerSlot_) {
+        currentSamplerSlot_ = latestSampSlot;
+    }
 
     drainEvents();
 
+    const SamplerBuffer& activeSampler = *samplerSlots_[static_cast<size_t>(currentSamplerSlot_)];
     const SynthParams p = getSynthParams();
 
     // MPE: resolve per-voice expression targets once per block; re-aim excitation position on CC74.
@@ -628,12 +982,13 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
     {
         const ModalBankData& curBank = *bankSlots_[static_cast<size_t>(currentAudioSlot_)];
         for (auto& v : voices_) {
-            if (!v.active || v.modal.numModes <= 0) continue;
+            if (!v.active) continue;
+            if (!v.isSamplerVoice && v.modal.numModes <= 0) continue;
             float pr = 1.0f, sl = -1.0f, bd = 0.0f;
             resolveExpression(v, pr, sl, bd);
             v.pressureTarget = pr;
             v.bendTarget = bd;
-            if (v.strikeVertex < 0 && curBank.numModes > 0) {
+            if (!v.isSamplerVoice && v.strikeVertex < 0 && curBank.numModes > 0) {
                 const float newU = quantiseSlide(sl);
                 if (newU != v.slideU) {
                     v.slideU = newU;
@@ -650,7 +1005,11 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
     const double dt = 1.0 / sampleRate_;
     const float masterGain = std::clamp(p.masterGain, 0.0f, 2.0f);
     const float stringMix = std::clamp(p.stringMix, 0.0f, 1.0f);
-    const float bodyDirectMix = 1.0f - 0.62f * stringMix;
+    const float bodyDirectMix = (p.excitation == ExcitationType::Pluck && stringMix > 0.05f)
+        ? ((1.0f - stringMix) * 0.50f + 0.02f)
+        : ((p.excitation == ExcitationType::Hammer && stringMix > 0.05f)
+            ? ((1.0f - stringMix) * 0.72f + 0.06f)
+            : (1.0f - 0.62f * stringMix));
     const float nonlin = std::clamp(p.nonlinearity, 0.0f, 1.0f);
 
     Voice* loudestVoice = nullptr;
@@ -663,7 +1022,7 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
     std::array<float, kMaxVoices> ownBridgePrev{};
     for (size_t i = 0; i < voices_.size(); ++i) ownBridgePrev[i] = voices_[i].ownBridge;
     for (auto& v : voices_) {
-        if (v.active && v.modal.numModes > 0) activeCount++;
+        if (v.active && (v.isSamplerVoice || v.modal.numModes > 0)) activeCount++;
     }
 
     const bool isWind = (p.excitation == ExcitationType::AirJet || p.excitation == ExcitationType::SingleReed);
@@ -672,7 +1031,8 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
     const bool rolling = rollRateHz > static_cast<float>(HammerExciter::kRollThresholdHz) &&
                          (p.excitation == ExcitationType::Hammer || p.excitation == ExcitationType::Pluck);
 
-    // Sample-outer / voice-inner so every voice sees the previous sample's shared bridge velocity.
+    // Sample-outer / voice-inner so every voice sees the previous sample's exact other-voices bridge velocity.
+    float bridgeRawSumPrev = bridgeRawSum_;
     for (int n = 0; n < numFrames; ++n) {
         float fadeGain = 1.0f;
         if (crossfadeRemaining_ > 0) {
@@ -680,13 +1040,13 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
             crossfadeRemaining_--;
         }
 
-        const float bridgeVelPrev = sharedBridgeVel_;
         float bridgeAccum = 0.0f;
         std::array<float, kMaxVoices> ownNow{};
 
         for (size_t vi = 0; vi < voices_.size(); ++vi) {
             Voice& v = voices_[vi];
-            if (!v.active || v.modal.numModes <= 0) continue;
+            if (!v.active) continue;
+            if (!v.isSamplerVoice && v.modal.numModes <= 0) continue;
 
             const bool damped = (!v.held && !v.sustained);
 
@@ -695,8 +1055,81 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
             if (v.bendSm != v.bendTarget) {
                 v.bendSm += (v.bendTarget - v.bendSm) * bendK;
                 if (std::abs(v.bendTarget - v.bendSm) < 1e-4f) v.bendSm = v.bendTarget;
-                retuneWaveguides(v);
+                if (!v.isSamplerVoice) retuneWaveguides(v);
             }
+
+            // Forge -> Sampler cubic-interpolated playback with optional equal-power loop crossfade
+            if (v.isSamplerVoice) {
+                if (!activeSampler.valid || activeSampler.numFrames < 64) {
+                    v.active = false;
+                    continue;
+                }
+                if (damped) {
+                    v.envGain *= v.envReleaseMul;
+                } else if (v.envGain < 1.0f) {
+                    v.envGain = std::min(1.0f, v.envGain + v.envAttackStep);
+                }
+
+                const double step = std::max(0.05, v.sampleRateRatio * std::exp2(static_cast<double>(v.bendSm) / 12.0));
+                const bool doLoop = p.samplerLoop && !damped && (activeSampler.loopEnd > activeSampler.loopStart + 64);
+                if (doLoop && v.samplePos >= static_cast<double>(activeSampler.loopEnd)) {
+                    const double loopLen = static_cast<double>(activeSampler.loopEnd - activeSampler.loopStart);
+                    v.samplePos -= loopLen * std::floor((v.samplePos - activeSampler.loopStart) / loopLen);
+                }
+                if (v.samplePos >= static_cast<double>(activeSampler.numFrames - 2)) {
+                    v.active = false;
+                    continue;
+                }
+
+                auto readCubicStereo = [&](double pos, float& outSampleL, float& outSampleR) {
+                    const int maxIdx = activeSampler.numFrames - 1;
+                    const int i1 = std::clamp(static_cast<int>(pos), 0, maxIdx);
+                    const float t = static_cast<float>(pos - static_cast<double>(i1));
+                    const int i0 = std::max(0, i1 - 1);
+                    const int i2 = std::min(maxIdx, i1 + 1);
+                    const int i3 = std::min(maxIdx, i1 + 2);
+                    auto interp = [&](const std::array<float, kSamplerMaxFrames>& arr) -> float {
+                        const float y0 = arr[static_cast<size_t>(i0)];
+                        const float y1 = arr[static_cast<size_t>(i1)];
+                        const float y2 = arr[static_cast<size_t>(i2)];
+                        const float y3 = arr[static_cast<size_t>(i3)];
+                        const float c0 = y1;
+                        const float c1 = 0.5f * (y2 - y0);
+                        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+                        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                        return ((c3 * t + c2) * t + c1) * t + c0;
+                    };
+                    outSampleL = interp(activeSampler.left);
+                    outSampleR = interp(activeSampler.right);
+                };
+
+                float sL = 0.0f, sR = 0.0f;
+                readCubicStereo(v.samplePos, sL, sR);
+                if (doLoop) {
+                    const int loopLenI = activeSampler.loopEnd - activeSampler.loopStart;
+                    const int xfade = std::min(1024, loopLenI / 3);
+                    const double distToEnd = static_cast<double>(activeSampler.loopEnd) - v.samplePos;
+                    if (xfade > 16 && distToEnd >= 0.0 && distToEnd < static_cast<double>(xfade)) {
+                        const float alpha = 0.5f * (1.0f - std::cos(3.14159265f * (1.0f - static_cast<float>(distToEnd) / static_cast<float>(xfade))));
+                        float wrapL = 0.0f, wrapR = 0.0f;
+                        readCubicStereo(v.samplePos - static_cast<double>(loopLenI), wrapL, wrapR);
+                        sL = sL * (1.0f - alpha) + wrapL * alpha;
+                        sR = sR * (1.0f - alpha) + wrapR * alpha;
+                    }
+                }
+
+                const float amp = v.velocity * pressureGain * v.envGain * fadeGain;
+                const float mid = 0.5f * (sL + sR);
+                const float side = 0.5f * (sL - sR) * p.stereoWidth;
+                const float finalL = (mid + side) * amp;
+                const float finalR = (mid - side) * amp;
+                outL[n] += finalL;
+                outR[n] += finalR;
+                voiceEnergyAccum[vi] += 0.5f * (finalL * finalL + finalR * finalR);
+                v.samplePos += step;
+                continue;
+            }
+
             if (v.modalBend != v.bendSm && (n & 31) == 0) applyModalBend(v, v.bendSm);
 
             float force = 0.0f;
@@ -766,17 +1199,47 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
                 bodyInputForce = force * bodyDirectMix;
 
                 if (stringMix > 0.001f) {
-                    float bodyFb = (v.modal.numModes > 0) ? (v.modal.im[0] * 0.012f) : 0.0f;
-                    // Passive scattering junction: shared bridge velocity (stringMix-weighted)
-                    // is injected into every voice's string, giving sympathetic resonance.
-                    const float sympVel = std::clamp(bridgeVelPrev - ownBridgePrev[vi], -1.0f, 1.0f) * stringMix;
-                    float sA = v.stringA.processSample(force * 0.45f, bodyFb, damped, sympVel);
-                    float sB = v.stringB.processSample(force * 0.45f, -bodyFb, damped, sympVel);
-                    float bridgeForce = 0.5f * (sA + sB);
+                    // Passive wooden body damps/radiates energy without injecting positive self-feedback back.
+                    const float bodyFb = 0.0f;
+                    // Exact other-voices-only bridge velocity (zero self-leakage on single voice).
+                    const float otherRaw = bridgeRawSumPrev - ownBridgePrev[vi];
+                    const float sympVel = std::tanh(otherRaw * kBridgeVelGain) * stringMix;
 
-                    bodyInputForce += bridgeForce * stringMix * 0.25f;
-                    directStrL = (0.64f * sA + 0.36f * sB) * stringMix * 0.20f;
-                    directStrR = (0.36f * sA + 0.64f * sB) * stringMix * 0.20f;
+                    float strIn = force * 0.45f;
+                    if (p.excitation == ExcitationType::Pluck) {
+                        strIn = 0.0f; // seeded physically via triggerPluck()
+                    } else if (p.excitation == ExcitationType::Hammer) {
+                        // DC-blocked hammer pulse + Stulov velocity-dependent felt warmth filter
+                        float hDrive = force - v.hammerHpIn + 0.96f * v.hammerHpOut;
+                        v.hammerHpIn = force;
+                        v.hammerHpOut = hDrive;
+                        v.hammerLpState += 0.10f * (hDrive - v.hammerLpState);
+                        float velBright = 0.18f + 0.82f * v.velocity * v.velocity;
+                        strIn = (velBright * hDrive + (1.0f - velBright) * v.hammerLpState) * 1.65f;
+                    }
+
+                    // Undamped treble top octave on concert grand piano (MIDI >= 88 has no felt dampers)
+                    const bool strDamped = damped && !(p.excitation == ExcitationType::Hammer && v.midiNote >= 88);
+                    float sA = v.stringA.processSample(strIn, bodyFb, strDamped, sympVel);
+                    float sB = v.stringB.processSample(strIn, bodyFb, strDamped, sympVel);
+                    float sC = v.useStringC ? v.stringC.processSample(strIn, bodyFb, strDamped, sympVel) : 0.0f;
+
+                    float bridgeForce = v.useStringC
+                        ? (0.44f * sA + 0.30f * sB + 0.26f * sC)
+                        : (0.62f * sA + 0.38f * sB);
+
+                    const float bridgeToBody = (p.excitation == ExcitationType::Pluck) ? 3.40f
+                        : ((p.excitation == ExcitationType::Hammer && stringMix > 0.05f) ? 2.10f : 0.95f);
+                    const float directStrMix = (p.excitation == ExcitationType::Pluck) ? 1.05f
+                        : ((p.excitation == ExcitationType::Hammer && stringMix > 0.05f) ? 0.72f : 0.48f);
+                    bodyInputForce += bridgeForce * stringMix * bridgeToBody;
+                    if (v.useStringC) {
+                        directStrL = (0.46f * sA + 0.36f * sB + 0.18f * sC) * stringMix * directStrMix;
+                        directStrR = (0.46f * sA + 0.18f * sB + 0.36f * sC) * stringMix * directStrMix;
+                    } else {
+                        directStrL = (0.64f * sA + 0.36f * sB) * stringMix * directStrMix;
+                        directStrR = (0.36f * sA + 0.64f * sB) * stringMix * directStrMix;
+                    }
                 }
             }
 
@@ -792,7 +1255,7 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
                 vAcc += v.modal.im[static_cast<size_t>(k)] * v.bridgeW[static_cast<size_t>(k)];
             }
             bridgeAccum += vAcc;
-            ownNow[vi] = vAcc * kBridgeVelGain;
+            ownNow[vi] = vAcc;
 
             outL[n] += (bL + directStrL) * fadeGain;
             outR[n] += (bR + directStrR) * fadeGain;
@@ -800,19 +1263,32 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
 
         float bv = std::tanh(bridgeAccum * kBridgeVelGain);
         sharedBridgeVel_ = std::isfinite(bv) ? bv : 0.0f;
+        bridgeRawSumPrev = std::isfinite(bridgeAccum) ? bridgeAccum : 0.0f;
         for (size_t i = 0; i < voices_.size(); ++i) {
-            // own share of the tanh-bounded sum (linearised), bounded to [-1, 1]
-            ownBridgePrev[i] = std::clamp(ownNow[i] * (1.0f - bv * bv), -1.0f, 1.0f);
+            ownBridgePrev[i] = std::isfinite(ownNow[i]) ? ownNow[i] : 0.0f;
         }
     }
 
+    bridgeRawSum_ = bridgeRawSumPrev;
     for (size_t vi = 0; vi < voices_.size(); ++vi) {
         voices_[vi].ownBridge = ownBridgePrev[vi];
     }
 
     for (size_t vi = 0; vi < voices_.size(); ++vi) {
         Voice& v = voices_[vi];
-        if (!v.active || v.modal.numModes <= 0) continue;
+        if (!v.active) continue;
+        if (v.isSamplerVoice) {
+            v.energy = voiceEnergyAccum[vi] / static_cast<float>(numFrames);
+            if (v.energy > maxVoiceEnergy) {
+                maxVoiceEnergy = v.energy;
+                loudestVoice = &v;
+            }
+            if (!v.held && !v.sustained && v.envGain < 1e-5f) {
+                v.active = false;
+            }
+            continue;
+        }
+        if (v.modal.numModes <= 0) continue;
         if (v.modalBend != v.bendSm) applyModalBend(v, v.bendSm);
         v.energy = voiceEnergyAccum[vi] / static_cast<float>(numFrames);
         if (v.energy > maxVoiceEnergy) {
@@ -824,14 +1300,24 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
         }
     }
 
-    // DC blocker (~12 Hz) + soft limiter + NaN guard + peak meter
+    // 3D Acoustic Room & Space Simulation (Image-Source Early Reflections + Passive 8ch FDN)
+    space_.configure(p.roomType, p.roomSize);
+    const float roomWet = std::clamp(p.roomMix, 0.0f, 1.0f);
+
+    // DC blocker (~12 Hz) + transparent zero-overshoot peak limiter + NaN guard
     float blockPeak = 0.0f;
     const float dcR = 0.9982f;
+    const float limRel = 1.0f - std::exp(-1.0f / (0.090f * static_cast<float>(sampleRate_)));
+    constexpr float limThresh = 0.72f;
+    constexpr float limCeiling = 0.92f;
     for (int n = 0; n < numFrames; ++n) {
-        float lRaw = outL[n] * masterGain;
-        float rRaw = outR[n] * masterGain;
-        if (!std::isfinite(lRaw)) lRaw = 0.0f;
-        if (!std::isfinite(rRaw)) rRaw = 0.0f;
+        float dryL = outL[n] * masterGain;
+        float dryR = outR[n] * masterGain;
+        if (!std::isfinite(dryL)) dryL = 0.0f;
+        if (!std::isfinite(dryR)) dryR = 0.0f;
+
+        float lRaw = dryL, rRaw = dryR;
+        space_.processSample(dryL, dryR, roomWet, lRaw, rRaw);
 
         float lDc = lRaw - dcInL_ + dcR * dcOutL_;
         dcInL_ = lRaw;
@@ -841,10 +1327,27 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
         dcInR_ = rRaw;
         dcOutR_ = rDc;
 
-        float l = 0.94f * std::tanh(lDc);
-        float r = 0.94f * std::tanh(rDc);
+        const float absPeak = std::max(std::abs(lDc), std::abs(rDc));
+        if (absPeak > limiterEnv_) {
+            limiterEnv_ = absPeak;
+        } else {
+            limiterEnv_ += limRel * (absPeak - limiterEnv_);
+        }
+
+        float limGain = 1.0f;
+        if (limiterEnv_ > limThresh) {
+            const float over = limiterEnv_ - limThresh;
+            const float head = limCeiling - limThresh;
+            const float compressed = limThresh + head * (over / (over + head));
+            limGain = compressed / limiterEnv_;
+        }
+
+        const float l = std::clamp(lDc * limGain, -0.95f, 0.95f);
+        const float r = std::clamp(rDc * limGain, -0.95f, 0.95f);
         outL[n] = l;
         outR[n] = r;
+        waveRing_[static_cast<size_t>(waveWritePos_ & 255)] = 0.5f * (l + r);
+        waveWritePos_ = (waveWritePos_ + 1) & 255;
         blockPeak = std::max(blockPeak, std::max(std::abs(l), std::abs(r)));
     }
 
@@ -857,6 +1360,20 @@ void AudioEngine::processBlock(float* outL, float* outR, int numFrames) noexcept
     vt.lastStrikeVertex = lastStrikeVertex_;
     strikeFlash_ = std::max(0.0f, strikeFlash_ - 0.015f * (static_cast<float>(numFrames) / 128.0f));
     vt.strikeFlash = strikeFlash_;
+
+    // Trigger-locked oscilloscope window: scan oldest 128 samples in 256-sample ring for rising zero-crossing
+    int trigStart = (waveWritePos_ - 256) & 255;
+    for (int s = 1; s < 128; ++s) {
+        float prev = waveRing_[static_cast<size_t>((trigStart + s - 1) & 255)];
+        float cur = waveRing_[static_cast<size_t>((trigStart + s) & 255)];
+        if (prev <= 0.0f && cur > 0.0f) {
+            trigStart = (trigStart + s) & 255;
+            break;
+        }
+    }
+    for (int i = 0; i < kVisualWaveSamples; ++i) {
+        vt.waveform[static_cast<size_t>(i)] = waveRing_[static_cast<size_t>((trigStart + i) & 255)];
+    }
 
     if (loudestVoice && loudestVoice->modal.numModes > 0) {
         int cnt = std::min(loudestVoice->modal.numModes, kVisualModeCount);

@@ -281,26 +281,239 @@ void buildGrandOrPlateShell(const InstrumentSpec& spec, MeshData& mesh, bool gra
     std::vector<RibSpec> ribs = spec.ribs.empty() ? generateDefaultRibs(spec) : spec.ribs;
     addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale);
 
-    // Add coupled visual strings spanning from anchor rim to soundboard bridge
+    // For RectangularPlate, keep clean thin-shell plate without grand cabinet
+    if (!grandOutline) {
+        if (spec.stringNetwork.enabled) {
+            int count = std::clamp(spec.stringNetwork.numDisplayStrings, 1, 24);
+            for (int s = 0; s < count; ++s) {
+                double frac = static_cast<double>(s) / std::max(count - 1, 1);
+                double uA = 0.06 + frac * 0.14;
+                double vA = 0.08 + frac * 0.72;
+                double uB = std::clamp(spec.stringNetwork.bridgeU + (frac - 0.5) * 0.34, 0.15, 0.90);
+                double vB = std::clamp(spec.stringNetwork.bridgeV + (0.5 - frac) * 0.42, 0.12, 0.88);
+                int va = grid[std::clamp(static_cast<int>(uA * nx), 0, nx)]
+                             [std::clamp(static_cast<int>(vA * nz), 0, nz)];
+                int vb = grid[std::clamp(static_cast<int>(uB * nx), 0, nx)]
+                             [std::clamp(static_cast<int>(vB * nz), 0, nz)];
+                Vec3 p0 = mesh.vertices[va] + Vec3{0.0, 0.022, 0.0};
+                Vec3 p1 = mesh.vertices[vb] + Vec3{0.0, 0.018, 0.0};
+                mesh.visualStrings.push_back({p0, p1, vb});
+            }
+        }
+        return;
+    }
+
+    // ------------------------------------------------------------------
+    // True 3D Concert Grand Piano Case, Bent-Wood Rim, Keybed, Iron Frame
+    // Cross-Struts, Open Angled Lid + Prop Stick (all pinned structural
+    // geometry; FEM continues solving solely the active spruce soundboard).
+    // ------------------------------------------------------------------
+    auto grandZ = [&](double u, double v) -> double {
+        double waist = std::clamp(spec.waistCurve, 0.0, 1.0);
+        double sCurve = 1.0 - waist * std::pow(u, 1.35) + (0.18 * waist) * std::sin(kPi * u * 2.0);
+        sCurve = std::clamp(sCurve, 0.30, 1.05);
+        return (v - 0.5) * W * sCurve + 0.12 * W * (1.0 - sCurve);
+    };
+
+    auto pushPinnedVert = [&](const Vec3& pt, double uCoord, double vCoord) -> int {
+        int vid = static_cast<int>(mesh.vertices.size());
+        mesh.vertices.push_back(pt);
+        mesh.uvCoords.push_back({static_cast<float>(uCoord), static_cast<float>(vCoord)});
+        mesh.pinnedVertices.push_back(1);
+        return vid;
+    };
+
+    auto addTriOriented = [&](int v0, int v1, int v2, const Vec3& expectedDir) {
+        Vec3 n = (mesh.vertices[v1] - mesh.vertices[v0]).cross(mesh.vertices[v2] - mesh.vertices[v0]);
+        double area = 0.5 * n.norm();
+        if (area <= 1e-12) return;
+        if (n.dot(expectedDir) < 0.0) {
+            std::swap(v1, v2);
+            n = n * -1.0;
+        }
+        SurfaceTriangle st;
+        st.v[0] = v0; st.v[1] = v1; st.v[2] = v2;
+        st.normal = n * (0.5 / area);
+        st.area = area;
+        mesh.surfaceTriangles.push_back(st);
+    };
+
+    auto addQuadOriented = [&](int q0, int q1, int q2, int q3, const Vec3& expectedDir) {
+        addTriOriented(q0, q1, q2, expectedDir);
+        addTriOriented(q0, q2, q3, expectedDir);
+    };
+
+    // 1. Continuous closed perimeter loop around the soundboard (CCW in X-Z)
+    struct PerimSample { int gridVid; double u; double v; };
+    std::vector<PerimSample> perim;
+    perim.reserve(static_cast<size_t>(2 * (nx + nz)));
+    for (int ix = 0; ix <= nx; ++ix) perim.push_back({grid[ix][0], static_cast<double>(ix) / nx, 0.0});
+    for (int iz = 1; iz <= nz; ++iz) perim.push_back({grid[nx][iz], 1.0, static_cast<double>(iz) / nz});
+    for (int ix = nx - 1; ix >= 0; --ix) perim.push_back({grid[ix][nz], static_cast<double>(ix) / nx, 1.0});
+    for (int iz = nz - 1; iz >= 1; --iz) perim.push_back({grid[0][iz], 0.0, static_cast<double>(iz) / nz});
+
+    const double rimH = std::clamp(W * 0.068, 0.045, 0.075);
+    const double rimThick = 0.028;
+    const double caseBotY = -std::clamp(W * 0.21, 0.14, 0.24);
+    const int nPerim = static_cast<int>(perim.size());
+
+    std::vector<int> rInBot(nPerim), rInTop(nPerim), rOutTop(nPerim), rOutBot(nPerim);
+    for (int k = 0; k < nPerim; ++k) {
+        const Vec3& p = mesh.vertices[static_cast<size_t>(perim[k].gridVid)];
+        double dx = p.x;
+        double dz = p.z;
+        double rLen = std::max(1e-6, std::hypot(dx, dz));
+        double ox = (dx / rLen) * rimThick;
+        double oz = (dz / rLen) * rimThick;
+
+        rInBot[k] = pushPinnedVert({p.x, p.y, p.z}, perim[k].u, perim[k].v);
+        rInTop[k] = pushPinnedVert({p.x, p.y + rimH, p.z}, perim[k].u, perim[k].v);
+        rOutTop[k] = pushPinnedVert({p.x + ox, p.y + rimH, p.z + oz}, perim[k].u, perim[k].v);
+        rOutBot[k] = pushPinnedVert({p.x + ox, caseBotY, p.z + oz}, perim[k].u, perim[k].v);
+    }
+
+    int botCenterVid = pushPinnedVert({0.0, caseBotY, 0.0}, 0.5, 0.5);
+    for (int k = 0; k < nPerim; ++k) {
+        int kn = (k + 1) % nPerim;
+        Vec3 midIn = (mesh.vertices[rInTop[k]] + mesh.vertices[rInTop[kn]]) * 0.5;
+        Vec3 inwardDir{-midIn.x, 0.0, -midIn.z};
+        Vec3 outwardDir{midIn.x, 0.0, midIn.z};
+
+        addQuadOriented(rInBot[k], rInBot[kn], rInTop[kn], rInTop[k], inwardDir);   // Inner acoustic rim
+        addQuadOriented(rInTop[k], rInTop[kn], rOutTop[kn], rOutTop[k], {0.0, 1.0, 0.0}); // Top rim lip
+        addQuadOriented(rOutTop[k], rOutTop[kn], rOutBot[kn], rOutBot[k], outwardDir);    // Bent-wood outer rim
+        addTriOriented(botCenterVid, rOutBot[kn], rOutBot[k], {0.0, -1.0, 0.0});          // Case floor
+    }
+
+    // 2. 3D Front Keybed + Cheek Blocks extending at the keyboard end (-X, u = 0)
+    auto addBoxOut = [&](double x0, double x1, double y0, double y1, double z0, double z1, double uRef) {
+        Vec3 c{(x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5};
+        int v000 = pushPinnedVert({x0, y0, z0}, uRef, 0.15);
+        int v100 = pushPinnedVert({x1, y0, z0}, uRef, 0.15);
+        int v110 = pushPinnedVert({x1, y1, z0}, uRef, 0.15);
+        int v010 = pushPinnedVert({x0, y1, z0}, uRef, 0.15);
+        int v001 = pushPinnedVert({x0, y0, z1}, uRef, 0.85);
+        int v101 = pushPinnedVert({x1, y0, z1}, uRef, 0.85);
+        int v111 = pushPinnedVert({x1, y1, z1}, uRef, 0.85);
+        int v011 = pushPinnedVert({x0, y1, z1}, uRef, 0.85);
+        auto qC = [&](int a, int b, int cIdx, int dIdx) {
+            Vec3 mid = (mesh.vertices[a] + mesh.vertices[b] + mesh.vertices[cIdx] + mesh.vertices[dIdx]) * 0.25;
+            addQuadOriented(a, b, cIdx, dIdx, mid - c);
+        };
+        qC(v010, v110, v111, v011); // +Y
+        qC(v000, v001, v101, v100); // -Y
+        qC(v000, v010, v011, v001); // -X
+        qC(v100, v101, v111, v110); // +X
+        qC(v000, v100, v110, v010); // -Z
+        qC(v001, v011, v111, v101); // +Z
+    };
+
+    const double xFront = -0.5 * L - rimThick;
+    const double keybedDepth = std::clamp(L * 0.21, 0.16, 0.28);
+    const double zFrontHalf = 0.5 * W + rimThick;
+    addBoxOut(xFront - keybedDepth, xFront, caseBotY * 0.72, -0.004, -zFrontHalf, zFrontHalf, 0.02);
+    // Raised cheek arms flanking the keyboard
+    addBoxOut(xFront - keybedDepth, xFront + 0.04, -0.004, rimH * 0.85, -zFrontHalf, -zFrontHalf + 0.055, 0.02);
+    addBoxOut(xFront - keybedDepth, xFront + 0.04, -0.004, rimH * 0.85, zFrontHalf - 0.055, zFrontHalf, 0.02);
+
+    // 3. 2 Cast-Iron Frame Struts spanning above the soundboard + Soundboard Bridge strip
+    auto addStrut = [&](const Vec3& p0, const Vec3& p1, double halfW, double halfH) {
+        Vec3 dir = (p1 - p0).normalized();
+        Vec3 up{0.0, 1.0, 0.0};
+        Vec3 side = dir.cross(up).normalized();
+        Vec3 mid = (p0 + p1) * 0.5;
+        int a0 = pushPinnedVert(p0 - side * halfW + up * halfH, 0.45, 0.45);
+        int a1 = pushPinnedVert(p0 + side * halfW + up * halfH, 0.45, 0.45);
+        int b0 = pushPinnedVert(p0 - side * halfW - up * halfH, 0.45, 0.45);
+        int b1 = pushPinnedVert(p0 + side * halfW - up * halfH, 0.45, 0.45);
+        int c0 = pushPinnedVert(p1 - side * halfW + up * halfH, 0.75, 0.55);
+        int c1 = pushPinnedVert(p1 + side * halfW + up * halfH, 0.75, 0.55);
+        int d0 = pushPinnedVert(p1 - side * halfW - up * halfH, 0.75, 0.55);
+        int d1 = pushPinnedVert(p1 + side * halfW - up * halfH, 0.75, 0.55);
+        auto qS = [&](int q0, int q1, int q2, int q3) {
+            Vec3 qm = (mesh.vertices[q0] + mesh.vertices[q1] + mesh.vertices[q2] + mesh.vertices[q3]) * 0.25;
+            addQuadOriented(q0, q1, q2, q3, qm - mid);
+        };
+        qS(a0, c0, c1, a1);
+        qS(b0, b1, d1, d0);
+        qS(a0, b0, d0, c0);
+        qS(a1, c1, d1, b1);
+        qS(a0, a1, b1, b0);
+        qS(c0, d0, d1, c1);
+    };
+    addStrut({-0.44 * L, rimH * 0.52, -0.32 * W}, {0.42 * L, rimH * 0.48, -0.02 * W}, 0.014, 0.010);
+    addStrut({-0.44 * L, rimH * 0.52,  0.04 * W}, {0.38 * L, rimH * 0.48,  0.25 * W}, 0.014, 0.010);
+
+    // 4. 3D Open Angled Grand Lid (~34 deg hinged along bass spine v = 0) + Lid Prop Stick
+    const int lnx = 10;
+    const int lnz = 8;
+    const double lidAngle = 34.0 * (kPi / 180.0);
+    const double cosL = std::cos(lidAngle);
+    const double sinL = std::sin(lidAngle);
+    const double lidThick = 0.015;
+    std::vector<std::vector<int>> lidTop(lnx + 1, std::vector<int>(lnz + 1));
+    std::vector<std::vector<int>> lidBot(lnx + 1, std::vector<int>(lnz + 1));
+    for (int ix = 0; ix <= lnx; ++ix) {
+        double u = static_cast<double>(ix) / lnx;
+        double x = (u - 0.5) * (L + rimThick * 1.4);
+        double zHinge = grandZ(u, 0.0) - rimThick * 0.7;
+        for (int iz = 0; iz <= lnz; ++iz) {
+            double v = static_cast<double>(iz) / lnz;
+            double zFlat = grandZ(u, v) + ((v - 0.5) * rimThick * 1.4);
+            double span = std::max(0.0, zFlat - zHinge);
+            double yBase = rimH + arch * 0.4 + 0.008;
+            double zTilted = zHinge + span * cosL;
+            double yTilted = yBase + span * sinL;
+            Vec3 nLid{0.0, cosL, -sinL};
+            lidBot[ix][iz] = pushPinnedVert({x, yTilted, zTilted}, u, v);
+            lidTop[ix][iz] = pushPinnedVert({x, yTilted + nLid.y * lidThick, zTilted + nLid.z * lidThick}, u, v);
+        }
+    }
+    Vec3 lidUp{0.0, cosL, -sinL};
+    Vec3 lidDown{0.0, -cosL, sinL};
+    for (int ix = 0; ix < lnx; ++ix) {
+        for (int iz = 0; iz < lnz; ++iz) {
+            addQuadOriented(lidTop[ix][iz], lidTop[ix + 1][iz], lidTop[ix + 1][iz + 1], lidTop[ix][iz + 1], lidUp);
+            addQuadOriented(lidBot[ix][iz], lidBot[ix][iz + 1], lidBot[ix + 1][iz + 1], lidBot[ix + 1][iz], lidDown);
+        }
+    }
+    // Lid perimeter rim caps
+    for (int ix = 0; ix < lnx; ++ix) {
+        addQuadOriented(lidBot[ix][0], lidBot[ix + 1][0], lidTop[ix + 1][0], lidTop[ix][0], {0.0, 0.0, -1.0});
+        addQuadOriented(lidBot[ix][lnz], lidTop[ix][lnz], lidTop[ix + 1][lnz], lidBot[ix + 1][lnz], {0.0, 0.4, 0.9});
+    }
+    for (int iz = 0; iz < lnz; ++iz) {
+        addQuadOriented(lidBot[0][iz], lidTop[0][iz], lidTop[0][iz + 1], lidBot[0][iz + 1], {-1.0, 0.0, 0.0});
+        addQuadOriented(lidBot[lnx][iz], lidBot[lnx][iz + 1], lidTop[lnx][iz + 1], lidTop[lnx][iz], {1.0, 0.0, 0.0});
+    }
+    // Lid prop stick holding the raised treble edge
+    const Vec3& propBaseSrc = mesh.vertices[grid[static_cast<int>(0.42 * nx)][nz]];
+    const Vec3& propTopSrc = mesh.vertices[lidBot[static_cast<int>(0.42 * lnx)][lnz]];
+    addStrut({propBaseSrc.x, rimH * 0.95, propBaseSrc.z}, propTopSrc, 0.008, 0.008);
+
+    // 5. Overstrung Piano String Fan spanning from front pinblock across bridge to curved tail
     if (spec.stringNetwork.enabled) {
-        int count = std::clamp(spec.stringNetwork.numDisplayStrings, 4, 48);
+        int count = std::clamp(spec.stringNetwork.numDisplayStrings, 1, 24);
         for (int s = 0; s < count; ++s) {
             double frac = static_cast<double>(s) / std::max(count - 1, 1);
-            // Bass strings longer (left), treble strings shorter (right)
-            double uA = 0.06 + frac * 0.14;
-            double vA = 0.08 + frac * 0.72;
-            double uB = std::clamp(spec.stringNetwork.bridgeU + (frac - 0.5) * 0.34, 0.15, 0.90);
-            double vB = std::clamp(spec.stringNetwork.bridgeV + (0.5 - frac) * 0.42, 0.12, 0.88);
+            double uA = 0.05;
+            double vA = 0.08 + frac * 0.80;
+            double uB = std::clamp(0.88 - frac * 0.48, 0.34, 0.92);
+            double vB = std::clamp(0.16 + frac * 0.72, 0.12, 0.90);
 
             int va = grid[std::clamp(static_cast<int>(uA * nx), 0, nx)]
                          [std::clamp(static_cast<int>(vA * nz), 0, nz)];
             int vb = grid[std::clamp(static_cast<int>(uB * nx), 0, nx)]
                          [std::clamp(static_cast<int>(vB * nz), 0, nz)];
-            Vec3 p0 = mesh.vertices[va] + Vec3{0.0, 0.022, 0.0};
-            Vec3 p1 = mesh.vertices[vb] + Vec3{0.0, 0.018, 0.0};
-            mesh.visualStrings.push_back({p0, p1, vb});
+            int vBridge = grid[std::clamp(static_cast<int>(spec.stringNetwork.bridgeU * nx), 0, nx)]
+                              [std::clamp(static_cast<int>(vB * nz), 0, nz)];
+            Vec3 p0 = mesh.vertices[va] + Vec3{0.0, 0.024, 0.0};
+            Vec3 p1 = mesh.vertices[vb] + Vec3{0.0, 0.022, 0.0};
+            mesh.visualStrings.push_back({p0, p1, vBridge});
         }
     }
+
+    mesh.recomputeNormalsAndBounds();
 }
 
 void buildRevolvedBell(const InstrumentSpec& spec, MeshData& mesh) {
@@ -556,24 +769,34 @@ void buildAcousticGuitarBody(const InstrumentSpec& spec, MeshData& mesh) {
     const double W = std::max(spec.widthM, 0.20);
     const double arch = spec.archHeightM;
     const double waist = std::clamp(spec.waistCurve, 0.0, 1.0);
+    // Physical dreadnought/orchestra body depth [m] derived from cavity volume (~0.09 - 0.12 m)
+    const double bodyDepth = std::clamp(
+        spec.cavity.cavityVolumeM3 / std::max(0.06, L * W * 0.72),
+        0.075,
+        0.135);
+    const double halfD = bodyDepth * 0.5;
 
-    std::vector<std::vector<int>> grid(nx + 1, std::vector<int>(nz + 1, -1));
-    for (int ix = 0; ix <= nx; ++ix) {
-        double u = static_cast<double>(ix) / nx;
-        // Figure-8 acoustic guitar outline: wide lower bout (u~0.28), pinched waist (u~0.62), upper bout (u~0.84)
+    auto boutLocalWidth = [&](double u) -> double {
         double lowerBout = std::exp(-std::pow((u - 0.28) / 0.21, 2.0));
         double upperBout = 0.78 * std::exp(-std::pow((u - 0.82) / 0.16, 2.0));
         double shoulder = std::pow(std::sin(kPi * std::clamp(u, 0.01, 0.99)), 0.34);
         double halfWidthFactor = shoulder * (0.42 + 0.58 * std::max(lowerBout, upperBout));
         double waistPinch = 1.0 - (0.34 * waist) * std::exp(-std::pow((u - 0.62) / 0.11, 2.0));
-        double localW = W * std::clamp(halfWidthFactor * waistPinch, 0.24, 1.02);
+        return W * std::clamp(halfWidthFactor * waistPinch, 0.24, 1.02);
+    };
+
+    // 1. Active Top Plate FEM Shell (seated at y = +halfD)
+    std::vector<std::vector<int>> grid(nx + 1, std::vector<int>(nz + 1, -1));
+    for (int ix = 0; ix <= nx; ++ix) {
+        double u = static_cast<double>(ix) / nx;
+        double localW = boutLocalWidth(u);
 
         for (int iz = 0; iz <= nz; ++iz) {
             double v = static_cast<double>(iz) / nz;
             double x = (u - 0.5) * L;
             double z = (v - 0.5) * localW;
             double rNorm = std::hypot((u - 0.46) * 1.7, (v - 0.5) * 1.7);
-            double y = arch * std::max(0.0, 1.0 - rNorm * rNorm);
+            double y = halfD + arch * std::max(0.0, 1.0 - rNorm * rNorm);
 
             int vid = static_cast<int>(mesh.vertices.size());
             mesh.vertices.push_back({x, y, z});
@@ -642,24 +865,142 @@ void buildAcousticGuitarBody(const InstrumentSpec& spec, MeshData& mesh) {
     addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale);
     finalizeShellBoundaryAndOrphans(mesh, grid, nx, nz, spec.boundary);
 
+    // 2. 3D Arched Back Plate (Pinned Soundbox Bottom at y = -halfD)
+    // Kept pinned in SparseFemSolver while CavityAndTail couples B(1,1) x T(1,1) x A0 analytically.
+    std::vector<std::vector<int>> backGrid(nx + 1, std::vector<int>(nz + 1, -1));
+    for (int ix = 0; ix <= nx; ++ix) {
+        double u = static_cast<double>(ix) / nx;
+        double localW = boutLocalWidth(u);
+        for (int iz = 0; iz <= nz; ++iz) {
+            double v = static_cast<double>(iz) / nz;
+            double x = (u - 0.5) * L;
+            double z = (v - 0.5) * localW;
+            double rNorm = std::hypot((u - 0.46) * 1.7, (v - 0.5) * 1.7);
+            double y = -halfD - (arch * 0.65) * std::max(0.0, 1.0 - rNorm * rNorm);
+
+            int vid = static_cast<int>(mesh.vertices.size());
+            mesh.vertices.push_back({x, y, z});
+            mesh.uvCoords.push_back({static_cast<float>(u), static_cast<float>(v)});
+            mesh.pinnedVertices.push_back(1);
+            backGrid[ix][iz] = vid;
+        }
+    }
+
+    auto addOutwardSurfaceTri = [&](int v0, int v1, int v2, const Vec3& refCenter, bool forceDownY = false) {
+        Vec3 n = (mesh.vertices[v1] - mesh.vertices[v0]).cross(mesh.vertices[v2] - mesh.vertices[v0]);
+        double area = 0.5 * n.norm();
+        if (area <= 1e-12) return;
+        Vec3 centroid = (mesh.vertices[v0] + mesh.vertices[v1] + mesh.vertices[v2]) * (1.0 / 3.0);
+        if (forceDownY) {
+            if (n.y > 0.0) {
+                std::swap(v1, v2);
+                n = n * -1.0;
+            }
+        } else {
+            if (n.dot(centroid - refCenter) < 0.0) {
+                std::swap(v1, v2);
+                n = n * -1.0;
+            }
+        }
+        SurfaceTriangle st;
+        st.v[0] = v0; st.v[1] = v1; st.v[2] = v2;
+        st.normal = n * (0.5 / area);
+        st.area = area;
+        mesh.surfaceTriangles.push_back(st);
+    };
+
+    for (int ix = 0; ix < nx; ++ix) {
+        for (int iz = 0; iz < nz; ++iz) {
+            int a = backGrid[ix][iz];
+            int b = backGrid[ix + 1][iz];
+            int c = backGrid[ix + 1][iz + 1];
+            int d = backGrid[ix][iz + 1];
+            addOutwardSurfaceTri(a, b, c, {0, 0, 0}, true);
+            addOutwardSurfaceTri(a, c, d, {0, 0, 0}, true);
+        }
+    }
+
+    // 3. 3D Curved Side Walls / Ribs (connecting top rim to back rim)
+    auto addRimQuad = [&](int topA, int topB, int backA, int backB) {
+        addOutwardSurfaceTri(topA, topB, backB, {0, 0, 0});
+        addOutwardSurfaceTri(topA, backB, backA, {0, 0, 0});
+    };
+    for (int ix = 0; ix < nx; ++ix) {
+        addRimQuad(grid[ix][0], grid[ix + 1][0], backGrid[ix][0], backGrid[ix + 1][0]);
+        addRimQuad(grid[ix + 1][nz], grid[ix][nz], backGrid[ix + 1][nz], backGrid[ix][nz]);
+    }
+    for (int iz = 0; iz < nz; ++iz) {
+        addRimQuad(grid[0][iz + 1], grid[0][iz], backGrid[0][iz + 1], backGrid[0][iz]);
+        addRimQuad(grid[nx][iz], grid[nx][iz + 1], backGrid[nx][iz], backGrid[nx][iz + 1]);
+    }
+
+    // 4. 3D Neck + Fretboard + Angled Headstock (extending past upper bout along +X)
+    const double xNeckJoin = 0.45 * L;
+    const double xBodyRim = 0.50 * L;
+    const double xNut = xBodyRim + 0.48 * L;
+    const double xHeadEnd = xNut + 0.22 * L;
+    const double yFretTop = halfD + 0.008;
+    const double neckThick = 0.020;
+    const double headThick = 0.015;
+    const double headDrop = 0.022;
+
+    auto addBoxPrism = [&](double x0, double y0Top, double y0Bot, double halfW0,
+                           double x1, double y1Top, double y1Bot, double halfW1) {
+        Vec3 c = {(x0 + x1) * 0.5, (y0Top + y0Bot + y1Top + y1Bot) * 0.25, 0.0};
+        auto pv = [&](double px, double py, double pz, double uCoord, double vCoord) {
+            int vid = static_cast<int>(mesh.vertices.size());
+            mesh.vertices.push_back({px, py, pz});
+            mesh.uvCoords.push_back({static_cast<float>(uCoord), static_cast<float>(vCoord)});
+            mesh.pinnedVertices.push_back(1);
+            return vid;
+        };
+        int t0L = pv(x0, y0Top, -halfW0, 0.92, 0.44);
+        int t0R = pv(x0, y0Top,  halfW0, 0.92, 0.56);
+        int b0L = pv(x0, y0Bot, -halfW0, 0.92, 0.44);
+        int b0R = pv(x0, y0Bot,  halfW0, 0.92, 0.56);
+        int t1L = pv(x1, y1Top, -halfW1, 0.99, 0.45);
+        int t1R = pv(x1, y1Top,  halfW1, 0.99, 0.55);
+        int b1L = pv(x1, y1Bot, -halfW1, 0.99, 0.45);
+        int b1R = pv(x1, y1Bot,  halfW1, 0.99, 0.55);
+
+        auto quadOut = [&](int q0, int q1, int q2, int q3) {
+            addOutwardSurfaceTri(q0, q1, q2, c);
+            addOutwardSurfaceTri(q0, q2, q3, c);
+        };
+        quadOut(t0L, t0R, t1R, t1L); // Top fretboard/head face
+        quadOut(b0L, b1L, b1R, b0R); // Back of neck
+        quadOut(t0L, b0L, b1L, t1L); // Bass side
+        quadOut(t0R, t1R, b1R, b0R); // Treble side
+        quadOut(t0L, t0R, b0R, b0L); // Heel cap
+        quadOut(t1L, t1R, b1R, b1L); // Nut / headstock tip
+    };
+
+    const double wNutHalf = std::clamp(W * 0.056, 0.020, 0.026);
+    const double wHeelHalf = wNutHalf * 1.28;
+    const double wHeadHalf = wNutHalf * 1.62;
+    addBoxPrism(xNeckJoin, yFretTop, yFretTop - neckThick, wHeelHalf,
+                xNut,      yFretTop, yFretTop - neckThick, wNutHalf);
+    addBoxPrism(xNut,      yFretTop, yFretTop - headThick, wNutHalf,
+                xHeadEnd,  yFretTop - headDrop, yFretTop - headDrop - headThick, wHeadHalf);
+
+    // 5. 6 Visual Strings from top-plate bridge saddle across soundhole to fretboard nut
     if (spec.stringNetwork.enabled) {
-        int count = std::clamp(spec.stringNetwork.numDisplayStrings, 4, 12);
+        int count = std::clamp(spec.stringNetwork.numDisplayStrings, 1, 24);
+        double uBridge = std::clamp(spec.stringNetwork.bridgeU, 0.15, 0.55);
+        int ixB = std::clamp(static_cast<int>(std::round(uBridge * nx)), 0, nx);
         for (int s = 0; s < count; ++s) {
             double frac = static_cast<double>(s) / std::max(count - 1, 1);
-            double uBridge = std::clamp(spec.stringNetwork.bridgeU, 0.15, 0.55);
-            double vBridge = std::clamp(spec.stringNetwork.bridgeV + (frac - 0.5) * 0.14, 0.15, 0.85);
-            double uNeck = 0.96;
-            double vNeck = std::clamp(0.50 + (frac - 0.5) * 0.10, 0.20, 0.80);
-
-            int va = grid[std::clamp(static_cast<int>(std::round(uBridge * nx)), 0, nx)]
-                         [std::clamp(static_cast<int>(std::round(vBridge * nz)), 0, nz)];
-            int vb = grid[std::clamp(static_cast<int>(std::round(uNeck * nx)), 0, nx)]
-                         [std::clamp(static_cast<int>(std::round(vNeck * nz)), 0, nz)];
-            Vec3 p0 = mesh.vertices[va] + Vec3{0.0, 0.012, 0.0};
-            Vec3 p1 = mesh.vertices[vb] + Vec3{0.0, 0.014, 0.0};
+            double vBridge = std::clamp(spec.stringNetwork.bridgeV + (frac - 0.5) * 0.13, 0.15, 0.85);
+            int izB = std::clamp(static_cast<int>(std::round(vBridge * nz)), 0, nz);
+            int va = grid[ixB][izB];
+            Vec3 p0 = mesh.vertices[va] + Vec3{0.0, 0.011, 0.0};
+            double zNut = (frac - 0.5) * (wNutHalf * 1.72);
+            Vec3 p1{xNut, yFretTop + 0.0045, zNut};
             mesh.visualStrings.push_back({p0, p1, va});
         }
     }
+
+    mesh.recomputeNormalsAndBounds();
 }
 
 void buildArchedViolinBody(const InstrumentSpec& spec, MeshData& mesh) {
@@ -751,7 +1092,7 @@ void buildArchedViolinBody(const InstrumentSpec& spec, MeshData& mesh) {
     finalizeShellBoundaryAndOrphans(mesh, grid, nx, nz, spec.boundary);
 
     if (spec.stringNetwork.enabled) {
-        int count = std::clamp(spec.stringNetwork.numDisplayStrings, 4, 8);
+        int count = std::clamp(spec.stringNetwork.numDisplayStrings, 1, 24);
         for (int s = 0; s < count; ++s) {
             double frac = static_cast<double>(s) / std::max(count - 1, 1);
             double uTail = 0.14;
@@ -774,6 +1115,242 @@ void buildArchedViolinBody(const InstrumentSpec& spec, MeshData& mesh) {
             mesh.visualStrings.push_back({pBridge, pNeck, vb});
         }
     }
+}
+
+double samplePeriodicRadii(const std::vector<double>& radii, double theta, bool mirror) {
+    if (radii.empty()) return 1.0;
+    double th = std::fmod(theta, 2.0 * kPi);
+    if (th < 0.0) th += 2.0 * kPi;
+    if (mirror) {
+        th = std::min(th, 2.0 * kPi - th);
+    }
+    const int N = static_cast<int>(radii.size());
+    double pos = (th / (2.0 * kPi)) * N;
+    int i0 = static_cast<int>(std::floor(pos)) % N;
+    if (i0 < 0) i0 += N;
+    int i1 = (i0 + 1) % N;
+    double frac = pos - std::floor(pos);
+    double val = radii[static_cast<size_t>(i0)] * (1.0 - frac) + radii[static_cast<size_t>(i1)] * frac;
+    return std::clamp(val, 0.25, 1.0);
+}
+
+std::vector<HoleSpec> resolveEffectiveHoles(const InstrumentSpec& spec) {
+    std::vector<HoleSpec> holes;
+    for (size_t i = 0; i < spec.holes.size() && i < 4; ++i) {
+        if (spec.holes[i].radiusM > 0.003) holes.push_back(spec.holes[i]);
+    }
+    if (holes.empty() && spec.cavity.enabled && spec.cavity.soundholeRadiusM > 0.004) {
+        HoleSpec h;
+        h.u = spec.cavity.soundholeU;
+        h.v = spec.cavity.soundholeV;
+        h.radiusM = spec.cavity.soundholeRadiusM;
+        holes.push_back(h);
+    }
+    return holes;
+}
+
+void buildOutlineShell(const InstrumentSpec& spec, MeshData& mesh) {
+    mesh.topology = MeshTopologyKind::ThinShellAndRibs;
+    const int K = std::clamp(spec.meshDensity / 2, 5, 10);
+    const double L = std::max(spec.lengthM, 0.08);
+    const double halfL = 0.5 * L;
+    const double arch = spec.archHeightM;
+    const double taper = std::clamp(spec.edgeTaperRatio, 0.35, 1.2);
+
+    std::vector<int> ringStart(static_cast<size_t>(K) + 1, 0);
+    std::vector<double> vertRho;
+    vertRho.reserve(static_cast<size_t>(1 + 3 * K * (K + 1)));
+
+    // Center vertex (k = 0)
+    mesh.vertices.push_back({0.0, arch, 0.0});
+    vertRho.push_back(0.0);
+
+    // Concentric rings k = 1..K with 6*k vertices per ring
+    for (int k = 1; k <= K; ++k) {
+        ringStart[static_cast<size_t>(k)] = static_cast<int>(mesh.vertices.size());
+        const int nk = 6 * k;
+        const double rho = static_cast<double>(k) / static_cast<double>(K);
+        const double y = arch * std::max(0.0, 1.0 - rho * rho);
+        for (int j = 0; j < nk; ++j) {
+            const double theta = (2.0 * kPi * static_cast<double>(j)) / static_cast<double>(nk);
+            const double rNorm = samplePeriodicRadii(spec.outlineRadii, theta, spec.outlineMirror);
+            const double R = rho * rNorm * halfL;
+            const double x = R * std::sin(theta);
+            const double z = -R * std::cos(theta); // theta=0 points -Z (top)
+            mesh.vertices.push_back({x, y, z});
+            vertRho.push_back(rho);
+        }
+    }
+
+    mesh.recomputeNormalsAndBounds();
+    populateUVsFromBBox(mesh);
+    const Vec3 sz = mesh.bbox.size();
+
+    const std::vector<HoleSpec> holes = resolveEffectiveHoles(spec);
+    auto pointInAnyHole = [&](double px, double pz, double extraMarginM) -> bool {
+        for (const auto& h : holes) {
+            const double hx = mesh.bbox.min.x + std::clamp(h.u, 0.02, 0.98) * sz.x;
+            const double hz = mesh.bbox.min.z + std::clamp(h.v, 0.02, 0.98) * sz.z;
+            if (std::hypot(px - hx, pz - hz) < (h.radiusM + extraMarginM)) return true;
+        }
+        return false;
+    };
+
+    auto pushSectorTri = [&](int v0, int v1, int v2) {
+        const Vec3& p0 = mesh.vertices[static_cast<size_t>(v0)];
+        const Vec3& p1 = mesh.vertices[static_cast<size_t>(v1)];
+        const Vec3& p2 = mesh.vertices[static_cast<size_t>(v2)];
+        const double cx = (p0.x + p1.x + p2.x) / 3.0;
+        const double cz = (p0.z + p1.z + p2.z) / 3.0;
+        if (pointInAnyHole(cx, cz, 0.0)) return;
+
+        const double rhoAvg = (vertRho[static_cast<size_t>(v0)] + vertRho[static_cast<size_t>(v1)] + vertRho[static_cast<size_t>(v2)]) / 3.0;
+        const double localThick = std::max(0.0008, spec.thicknessM * (1.0 + (taper - 1.0) * rhoAvg * rhoAvg));
+
+        int a = v0, b = v1, c = v2;
+        Vec3 n = (mesh.vertices[static_cast<size_t>(b)] - mesh.vertices[static_cast<size_t>(a)])
+                     .cross(mesh.vertices[static_cast<size_t>(c)] - mesh.vertices[static_cast<size_t>(a)]);
+        if (n.y < 0.0) {
+            std::swap(b, c);
+            n = n * -1.0;
+        }
+        const double area = 0.5 * n.norm();
+        if (area <= 1e-13) return;
+
+        mesh.shellTriangles.push_back({{a, b, c}, localThick});
+        SurfaceTriangle st;
+        st.v[0] = a;
+        st.v[1] = b;
+        st.v[2] = c;
+        st.normal = n * (0.5 / area);
+        st.area = area;
+        mesh.surfaceTriangles.push_back(st);
+    };
+
+    // k = 1 center fan
+    for (int j = 0; j < 6; ++j) {
+        pushSectorTri(0, ringStart[1] + j, ringStart[1] + ((j + 1) % 6));
+    }
+
+    // k = 2..K geodesic concentric sectors
+    for (int k = 2; k <= K; ++k) {
+        const int nk = 6 * k;
+        const int nkPrev = 6 * (k - 1);
+        const int base = ringStart[static_cast<size_t>(k)];
+        const int basePrev = ringStart[static_cast<size_t>(k - 1)];
+        for (int s = 0; s < 6; ++s) {
+            for (int step = 0; step < k; ++step) {
+                const int b0 = base + ((s * k + step) % nk);
+                const int b1 = base + ((s * k + step + 1) % nk);
+                const int a0 = basePrev + ((s * (k - 1) + step) % nkPrev);
+                pushSectorTri(b0, b1, a0);
+                if (step + 1 < k) {
+                    const int a1 = basePrev + ((s * (k - 1) + step + 1) % nkPrev);
+                    pushSectorTri(b1, a1, a0);
+                }
+            }
+        }
+    }
+
+    std::vector<uint8_t> used(mesh.vertices.size(), 0);
+    for (const auto& tri : mesh.shellTriangles) {
+        used[static_cast<size_t>(tri.v[0])] = 1;
+        used[static_cast<size_t>(tri.v[1])] = 1;
+        used[static_cast<size_t>(tri.v[2])] = 1;
+    }
+
+    auto findClosestActive = [&](double x, double z, double maxDist) -> int {
+        int best = -1;
+        double bestSq = maxDist * maxDist;
+        for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+            if (!used[i]) continue;
+            const double dx = mesh.vertices[i].x - x;
+            const double dz = mesh.vertices[i].z - z;
+            const double d2 = dx * dx + dz * dz;
+            if (d2 < bestSq) {
+                bestSq = d2;
+                best = static_cast<int>(i);
+            }
+        }
+        return best;
+    };
+
+    // Structural ribs with automatic hole (1-element margin) & outline boundary clipping (§6.3)
+    std::vector<RibSpec> ribs = !spec.ribs.empty() ? spec.ribs : generateDefaultRibs(spec);
+    if (ribs.size() > 12) ribs.resize(12);
+    const double elemSize = halfL / static_cast<double>(K);
+    std::map<std::pair<int, int>, bool> seenRibEdge;
+
+    for (const auto& r : ribs) {
+        constexpr int kSteps = 18;
+        int prevV = -1;
+        for (int s = 0; s <= kSteps; ++s) {
+            const double t = static_cast<double>(s) / static_cast<double>(kSteps);
+            const double u = r.uStart + (r.uEnd - r.uStart) * t;
+            const double v = r.vStart + (r.vEnd - r.vStart) * t;
+            const double px = mesh.bbox.min.x + u * sz.x;
+            const double pz = mesh.bbox.min.z + v * sz.z;
+
+            double th = std::atan2(px, -pz);
+            if (th < 0.0) th += 2.0 * kPi;
+            const double rLim = samplePeriodicRadii(spec.outlineRadii, th, spec.outlineMirror) * halfL * 0.99;
+            const bool inOutline = std::hypot(px, pz) <= rLim;
+            const bool inHole = pointInAnyHole(px, pz, elemSize * 0.95);
+            if (!inOutline || inHole) {
+                prevV = -1;
+                continue;
+            }
+
+            const int curV = findClosestActive(px, pz, elemSize * 1.45);
+            if (curV < 0) {
+                prevV = -1;
+                continue;
+            }
+            if (prevV >= 0 && curV != prevV) {
+                const auto edgeKey = std::make_pair(std::min(prevV, curV), std::max(prevV, curV));
+                if (!seenRibEdge[edgeKey]) {
+                    seenRibEdge[edgeKey] = true;
+                    mesh.ribSegments.push_back({prevV, curV, r.width, r.height, spec.ribStiffnessScale});
+                }
+            }
+            prevV = curV;
+        }
+    }
+
+    // Boundary & support constraints (§5.3)
+    mesh.pinnedVertices.assign(mesh.vertices.size(), 0);
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        if (!used[i]) mesh.pinnedVertices[i] = 1;
+    }
+
+    if (spec.support.mode == SupportMode::Rim && spec.boundary != BoundaryCondition::FreeFree) {
+        const int outerStart = ringStart[static_cast<size_t>(K)];
+        for (size_t i = static_cast<size_t>(outerStart); i < mesh.vertices.size(); ++i) {
+            mesh.pinnedVertices[i] = 1;
+        }
+    } else if (spec.support.mode == SupportMode::Points) {
+        const size_t nPts = std::min<size_t>(spec.support.points.size(), 6);
+        for (size_t pi = 0; pi < nPts; ++pi) {
+            const auto& cp = spec.support.points[pi];
+            const double cx = mesh.bbox.min.x + std::clamp(cp.u, 0.0, 1.0) * sz.x;
+            const double cz = mesh.bbox.min.z + std::clamp(cp.v, 0.0, 1.0) * sz.z;
+            const double rad = std::max(cp.radiusM, elemSize * 0.75);
+            int pinnedAny = 0;
+            for (size_t vi = 0; vi < mesh.vertices.size(); ++vi) {
+                if (!used[vi]) continue;
+                if (std::hypot(mesh.vertices[vi].x - cx, mesh.vertices[vi].z - cz) <= rad) {
+                    mesh.pinnedVertices[vi] = 1;
+                    pinnedAny++;
+                }
+            }
+            if (pinnedAny == 0) {
+                int nearest = findClosestActive(cx, cz, L);
+                if (nearest >= 0) mesh.pinnedVertices[static_cast<size_t>(nearest)] = 1;
+            }
+        }
+    }
+
+    mesh.recomputeNormalsAndBounds();
 }
 
 } // namespace
@@ -815,6 +1392,21 @@ void MeshData::recomputeNormalsAndBounds() {
 std::vector<RibSpec> generateDefaultRibs(const InstrumentSpec& spec) {
     std::vector<RibSpec> out;
     int count = std::clamp(spec.ribCount, 0, 12);
+    if (count == 0) return out;
+    if (spec.bodyType == BodyGeneratorType::AcousticGuitarBody) {
+        double rh = spec.ribHeightM;
+        out.push_back({0.14, 0.16, 0.62, 0.84, 0.008, rh});
+        if (count >= 2) out.push_back({0.14, 0.84, 0.62, 0.16, 0.008, rh});
+        if (count >= 3) out.push_back({0.10, 0.24, 0.26, 0.76, 0.007, rh * 0.85});
+        if (count >= 4) out.push_back({0.06, 0.30, 0.18, 0.70, 0.007, rh * 0.75});
+        if (count >= 5) out.push_back({0.78, 0.18, 0.78, 0.82, 0.009, rh * 0.90});
+        return out;
+    }
+    if (spec.bodyType == BodyGeneratorType::ArchedViolinBody) {
+        out.push_back({0.14, 0.38, 0.86, 0.40, 0.006, spec.ribHeightM});
+        if (count >= 2) out.push_back({0.42, 0.62, 0.52, 0.62, 0.006, spec.ribHeightM * 0.85});
+        return out;
+    }
     for (int i = 0; i < count; ++i) {
         double f = static_cast<double>(i + 1) / static_cast<double>(count + 1);
         RibSpec r;
@@ -829,6 +1421,163 @@ std::vector<RibSpec> generateDefaultRibs(const InstrumentSpec& spec) {
     return out;
 }
 
+InstrumentSpec convertPresetToOutlineShell(const InstrumentSpec& src) {
+    InstrumentSpec out = src;
+    if (src.bodyType == BodyGeneratorType::OutlineShell && !src.outlineRadii.empty()) {
+        return out;
+    }
+
+    const MeshData srcMesh = buildParametricInstrumentMesh(src);
+    const bool rotate90 = (src.bodyType == BodyGeneratorType::AcousticGuitarBody ||
+                           src.bodyType == BodyGeneratorType::ArchedViolinBody ||
+                           src.bodyType == BodyGeneratorType::RectangularPlate);
+
+    // Collect shell-plate boundary edges (appear only once in shellTriangles)
+    std::map<std::pair<int, int>, int> edgeCount;
+    std::vector<uint8_t> isShellVert(srcMesh.vertices.size(), 0);
+    for (const auto& tri : srcMesh.shellTriangles) {
+        for (int e = 0; e < 3; ++e) {
+            int a = tri.v[e];
+            int b = tri.v[(e + 1) % 3];
+            isShellVert[static_cast<size_t>(a)] = 1;
+            isShellVert[static_cast<size_t>(b)] = 1;
+            edgeCount[{std::min(a, b), std::max(a, b)}]++;
+        }
+    }
+
+    double minX = 1e18, maxX = -1e18, minZ = 1e18, maxZ = -1e18;
+    for (size_t i = 0; i < srcMesh.vertices.size(); ++i) {
+        if (!isShellVert[i]) continue;
+        minX = std::min(minX, srcMesh.vertices[i].x);
+        maxX = std::max(maxX, srcMesh.vertices[i].x);
+        minZ = std::min(minZ, srcMesh.vertices[i].z);
+        maxZ = std::max(maxZ, srcMesh.vertices[i].z);
+    }
+    if (minX > maxX) {
+        minX = -src.lengthM * 0.5;
+        maxX = src.lengthM * 0.5;
+        minZ = -src.widthM * 0.5;
+        maxZ = src.widthM * 0.5;
+    }
+    const double cx = 0.5 * (minX + maxX);
+    const double cz = 0.5 * (minZ + maxZ);
+
+    auto mapPt = [&](const Vec3& p) -> std::pair<double, double> {
+        const double dx = p.x - cx;
+        const double dz = p.z - cz;
+        if (rotate90) return {dz, -dx};
+        return {dx, dz};
+    };
+
+    struct Edge2D { double ax, az, bx, bz; };
+    std::vector<Edge2D> edges;
+    for (const auto& kv : edgeCount) {
+        if (kv.second != 1) continue;
+        auto [ax, az] = mapPt(srcMesh.vertices[static_cast<size_t>(kv.first.first)]);
+        auto [bx, bz] = mapPt(srcMesh.vertices[static_cast<size_t>(kv.first.second)]);
+        edges.push_back({ax, az, bx, bz});
+    }
+
+    constexpr int kN = 120;
+    std::vector<double> rawR(kN, 0.0);
+    for (int i = 0; i < kN; ++i) {
+        const double th = (2.0 * kPi * static_cast<double>(i)) / static_cast<double>(kN);
+        const double dx = std::sin(th);
+        const double dz = -std::cos(th);
+        double bestT = 0.0;
+        for (const auto& e : edges) {
+            const double ex = e.bx - e.ax;
+            const double ez = e.bz - e.az;
+            const double det = dx * (-ez) - dz * (-ex);
+            if (std::abs(det) < 1e-12) continue;
+            const double rhsX = e.ax;
+            const double rhsZ = e.az;
+            const double t = (rhsX * (-ez) - rhsZ * (-ex)) / det;
+            const double u = (dx * rhsZ - dz * rhsX) / det;
+            if (t > 1e-5 && u >= -1e-3 && u <= 1.0 + 1e-3) {
+                bestT = std::max(bestT, t);
+            }
+        }
+        rawR[static_cast<size_t>(i)] = bestT;
+    }
+
+    double maxR = 0.0;
+    for (double v : rawR) maxR = std::max(maxR, v);
+    if (maxR < 1e-4) {
+        maxR = 0.5 * std::max(src.lengthM, 0.25);
+        std::fill(rawR.begin(), rawR.end(), maxR);
+    }
+
+    out.bodyType = BodyGeneratorType::OutlineShell;
+    out.lengthM = 2.0 * maxR;
+    out.widthM = 2.0 * maxR;
+    out.outlineMirror = (src.bodyType != BodyGeneratorType::GrandSoundboard);
+    out.outlineRadii.resize(kN);
+    for (int i = 0; i < kN; ++i) {
+        double r = rawR[static_cast<size_t>(i)];
+        if (r <= 1e-5) r = rawR[static_cast<size_t>((i + 1) % kN)];
+        out.outlineRadii[static_cast<size_t>(i)] = std::clamp(r / maxR, 0.25, 1.0);
+    }
+    if (out.outlineMirror) {
+        for (int i = 1; i < kN / 2; ++i) {
+            const int j = kN - i;
+            const double avg = 0.5 * (out.outlineRadii[static_cast<size_t>(i)] + out.outlineRadii[static_cast<size_t>(j)]);
+            out.outlineRadii[static_cast<size_t>(i)] = avg;
+            out.outlineRadii[static_cast<size_t>(j)] = avg;
+        }
+    }
+
+    if (rotate90) {
+        out.material.grainAngleDeg = std::fmod(src.material.grainAngleDeg + 90.0, 180.0);
+    }
+
+    std::vector<RibSpec> ribs = !src.ribs.empty() ? src.ribs : generateDefaultRibs(src);
+    if (rotate90) {
+        for (auto& r : ribs) {
+            double u0 = r.uStart, v0 = r.vStart;
+            double u1 = r.uEnd, v1 = r.vEnd;
+            r.uStart = v0;
+            r.vStart = 1.0 - u0;
+            r.uEnd = v1;
+            r.vEnd = 1.0 - u1;
+        }
+    }
+    out.ribs = std::move(ribs);
+
+    out.holes.clear();
+    if (src.cavity.enabled && src.cavity.soundholeRadiusM > 0.004) {
+        double su = src.cavity.soundholeU;
+        double sv = src.cavity.soundholeV;
+        if (src.bodyType == BodyGeneratorType::AcousticGuitarBody) {
+            su = (src.cavity.soundholeU > 0.05 && src.cavity.soundholeU < 0.95) ? src.cavity.soundholeU : 0.63;
+            sv = (src.cavity.soundholeV > 0.10 && src.cavity.soundholeV < 0.90) ? src.cavity.soundholeV : 0.50;
+        }
+        if (rotate90) {
+            const double ru = sv;
+            const double rv = 1.0 - su;
+            su = ru;
+            sv = rv;
+        }
+        out.cavity.soundholeU = su;
+        out.cavity.soundholeV = sv;
+        out.holes.push_back({su, sv, src.cavity.soundholeRadiusM});
+    }
+
+    if (rotate90 && src.stringNetwork.enabled) {
+        const double bu = src.stringNetwork.bridgeU;
+        const double bv = src.stringNetwork.bridgeV;
+        out.stringNetwork.bridgeU = bv;
+        out.stringNetwork.bridgeV = 1.0 - bu;
+        const double au = src.stringNetwork.anchorU;
+        const double av = src.stringNetwork.anchorV;
+        out.stringNetwork.anchorU = av;
+        out.stringNetwork.anchorV = 1.0 - au;
+    }
+
+    out.support.mode = (src.boundary == BoundaryCondition::FreeFree) ? SupportMode::Free : SupportMode::Rim;
+    return out;
+}
+
 MeshData buildParametricInstrumentMesh(const InstrumentSpec& spec) {
     MeshData mesh;
     switch (spec.bodyType) {
@@ -839,6 +1588,7 @@ MeshData buildParametricInstrumentMesh(const InstrumentSpec& spec) {
             buildGrandOrPlateShell(spec, mesh, false);
             break;
         case BodyGeneratorType::RevolvedBell:
+        case BodyGeneratorType::LatheBody:
             buildRevolvedBell(spec, mesh);
             break;
         case BodyGeneratorType::ArchMarimbaBar:
@@ -857,6 +1607,28 @@ MeshData buildParametricInstrumentMesh(const InstrumentSpec& spec) {
         case BodyGeneratorType::ArchedViolinBody:
             buildArchedViolinBody(spec, mesh);
             break;
+        case BodyGeneratorType::OutlineShell:
+            buildOutlineShell(spec, mesh);
+            break;
+    }
+
+    // Universal fallback: allow attaching custom string sets to any body (bars, boxes, plates, bells, etc.)
+    if (spec.stringNetwork.enabled && mesh.visualStrings.empty() && !mesh.vertices.empty()) {
+        int count = std::clamp(spec.stringNetwork.numDisplayStrings, 1, 24);
+        int bridgeVert = mesh.findNearestVertex(spec.stringNetwork.bridgeU, spec.stringNetwork.bridgeV);
+        Vec3 bPos = mesh.vertices[static_cast<size_t>(std::clamp(bridgeVert, 0, static_cast<int>(mesh.vertices.size()) - 1))];
+        double xMin = mesh.bbox.min.x;
+        double xMax = mesh.bbox.max.x;
+        double yTop = mesh.bbox.max.y + 0.016;
+        double spanZ = std::max(mesh.bbox.max.z - mesh.bbox.min.z, 0.04);
+        double spread = std::min(spanZ * 0.65, 0.08 + 0.015 * count);
+        for (int s = 0; s < count; ++s) {
+            double frac = count > 1 ? (static_cast<double>(s) / (count - 1) - 0.5) : 0.0;
+            double zOff = frac * spread;
+            Vec3 p0{xMin + (xMax - xMin) * 0.06, yTop, bPos.z * 0.4 + zOff};
+            Vec3 p1{xMax - (xMax - xMin) * 0.06, yTop, bPos.z * 0.4 + zOff * 0.85};
+            mesh.visualStrings.push_back({p0, p1, bridgeVert});
+        }
     }
     return mesh;
 }

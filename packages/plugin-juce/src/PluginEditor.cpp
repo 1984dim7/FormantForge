@@ -11,6 +11,9 @@ juce::String mimeTypeForPath(const juce::String& path) {
     if (path.endsWithIgnoreCase(".js") || path.endsWithIgnoreCase(".mjs")) return "text/javascript; charset=utf-8";
     if (path.endsWithIgnoreCase(".css")) return "text/css; charset=utf-8";
     if (path.endsWithIgnoreCase(".wasm")) return "application/wasm";
+    if (path.endsWithIgnoreCase(".glb")) return "model/gltf-binary";
+    if (path.endsWithIgnoreCase(".gltf")) return "model/gltf+json";
+    if (path.endsWithIgnoreCase(".bin")) return "application/octet-stream";
     if (path.endsWithIgnoreCase(".svg")) return "image/svg+xml";
     if (path.endsWithIgnoreCase(".png")) return "image/png";
     if (path.endsWithIgnoreCase(".woff2")) return "font/woff2";
@@ -176,6 +179,24 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
         processor_.getAudioEngine().setSustainPedal(static_cast<bool>(payload["down"]));
     } else if (type == "all-notes-off") {
         processor_.getAudioEngine().allNotesOff();
+    } else if (type == "capture-sweet-spot") {
+        const int root = payload.hasProperty("rootNote") ? static_cast<int>(payload["rootNote"]) : 60;
+        const float vel = payload.hasProperty("velocity") ? static_cast<float>(payload["velocity"]) : 0.92f;
+        processor_.requestCaptureSweetSpot(root, vel);
+    } else if (type == "export-sampler-wav") {
+        const juce::MemoryBlock wav = processor_.buildCapturedWavBlock();
+        const auto& sb = processor_.getAudioEngine().getPublishedSamplerBuffer();
+        auto* pl = new juce::DynamicObject();
+        pl->setProperty("ok", wav.getSize() > 44 && sb.valid);
+        pl->setProperty("frames", sb.valid ? sb.numFrames : 0);
+        pl->setProperty("sampleRate", static_cast<double>(sb.sampleRate));
+        if (wav.getSize() > 44) {
+            pl->setProperty("wavBase64", juce::Base64::toBase64(wav.getData(), wav.getSize()));
+        }
+        auto* msg = new juce::DynamicObject();
+        msg->setProperty("type", "sampler-wav");
+        msg->setProperty("payload", juce::var(pl));
+        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msg));
     } else if (type == "resize-window") {
 #if !JUCE_IOS // window size is fixed by iOS
         const int w = std::clamp(static_cast<int>(payload["width"]), 820, 2560);
@@ -194,6 +215,14 @@ void FormantForgeEditor::timerCallback() {
         webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msg));
     }
 
+    juce::var captured;
+    if (processor_.copyLatestCaptureResultIfNewer(lastSentCaptureRevision_, captured)) {
+        auto* msg = new juce::DynamicObject();
+        msg->setProperty("type", "capture-result");
+        msg->setProperty("payload", captured);
+        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msg));
+    }
+
     ff::dsp::VisualTelemetry vt;
     processor_.getAudioEngine().readVisualTelemetry(vt);
 
@@ -203,8 +232,15 @@ void FormantForgeEditor::timerCallback() {
         energyArr.add(vt.modeEnergy[static_cast<size_t>(i)]);
     }
 
+    juce::Array<juce::var> waveArr;
+    waveArr.ensureStorageAllocated(ff::dsp::kVisualWaveSamples);
+    for (int i = 0; i < ff::dsp::kVisualWaveSamples; ++i) {
+        waveArr.add(vt.waveform[static_cast<size_t>(i)]);
+    }
+
     auto* payload = new juce::DynamicObject();
     payload->setProperty("modeEnergy", juce::var(energyArr));
+    payload->setProperty("waveform", juce::var(waveArr));
     payload->setProperty("activeModeCount", vt.activeModeCount);
     payload->setProperty("lastStrikeVertex", vt.lastStrikeVertex);
     payload->setProperty("strikeFlash", vt.strikeFlash);

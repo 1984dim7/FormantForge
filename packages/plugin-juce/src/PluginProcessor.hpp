@@ -57,6 +57,9 @@ public:
 
     juce::var getFactoryPresetsVar() const;
     bool copyLatestSolvedPayloadIfNewer(uint64_t& inOutRevision, juce::var& outPayload) const;
+    void requestCaptureSweetSpot(int rootNote, float velocity);
+    bool copyLatestCaptureResultIfNewer(uint64_t& inOutRevision, juce::var& outPayload) const;
+    juce::MemoryBlock buildCapturedWavBlock() const;
 
     static ff::InstrumentSpec parseSpecVar(const juce::var& v, const ff::InstrumentSpec& fallback);
 
@@ -95,6 +98,9 @@ private:
     mutable std::mutex femMutex_;
     std::condition_variable femCv_;
     bool femDirty_ = false;
+    bool captureRequested_ = false;
+    int captureRootNote_ = 60;
+    float captureVelocity_ = 0.92f;
     bool femQuit_ = false;
     ff::InstrumentSpec pendingSpec_;
     bool hasCustomMesh_ = false;
@@ -104,7 +110,10 @@ private:
     mutable std::mutex uiStateMutex_;
     ff::InstrumentSpec activeSpec_;
     juce::var solvedMeshPayload_;
+    juce::var capturePayload_;
+    juce::String compareSlotsJson_;
     std::atomic<uint64_t> solvedRevision_{0};
+    std::atomic<uint64_t> captureRevision_{0};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FormantForgeProcessor)
 };

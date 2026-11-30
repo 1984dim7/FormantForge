@@ -1,6 +1,7 @@
 #pragma once
 
 #include "formant/common/Simd4f.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -61,7 +62,17 @@ struct alignas(16) VoiceModalBank {
                            float& outEnergyAccum) noexcept {
         const int simdEnd = (numModes + 3) & ~3;
         const simd::Float4 vForce = simd::Float4::splat(inputForce);
-        const simd::Float4 vShift = simd::Float4::splat(nonlinearPitchShift);
+
+        float rotC = 1.0f;
+        float rotS = 0.0f;
+        if (nonlinearPitchShift != 0.0f) {
+            const float t = 0.5f * std::clamp(nonlinearPitchShift, -0.05f, 0.05f);
+            const float inv = 1.0f / (1.0f + t * t);
+            rotC = (1.0f - t * t) * inv;
+            rotS = (2.0f * t) * inv;
+        }
+        const simd::Float4 vRotC = simd::Float4::splat(rotC);
+        const simd::Float4 vRotS = simd::Float4::splat(rotS);
 
         simd::Float4 accL = simd::Float4::zero();
         simd::Float4 accR = simd::Float4::zero();
@@ -74,10 +85,9 @@ struct alignas(16) VoiceModalBank {
             simd::Float4 vs = simd::Float4::load(&sinRot[m]);
 
             if (nonlinearPitchShift != 0.0f) {
-                // Amplitude-dependent modal frequency shimmer preserving stability
-                simd::Float4 dPhase = vShift;
-                simd::Float4 cEff = simd::Float4::negMulAdd(vc, vs, dPhase);
-                simd::Float4 sEff = simd::Float4::mulAdd(vs, vc, dPhase);
+                // Exact unitary rotation (rotC^2 + rotS^2 == 1): strictly preserves pole radius r < 1.
+                simd::Float4 cEff = simd::Float4::negMulAdd(vc * vRotC, vs, vRotS);
+                simd::Float4 sEff = simd::Float4::mulAdd(vs * vRotC, vc, vRotS);
                 vc = cEff;
                 vs = sEff;
             }

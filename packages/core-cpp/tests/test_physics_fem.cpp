@@ -7,9 +7,18 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <vector>
 
 using namespace ff;
+
+#define FF_CHECK(cond)                                                                   \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            std::cerr << "[FAIL] " << #cond << " at line " << __LINE__ << "\n";          \
+            std::abort();                                                                \
+        }                                                                                \
+    } while (0)
 
 static void testStiffnessScaling() {
     InstrumentSpec spec = getFactoryPresetByIndex(2).spec; // Rosewood Arch Marimba
@@ -48,8 +57,9 @@ static void testThinSoundboardAndRibs() {
     specRib.ribCount = 6;
     specRib.ribStiffnessScale = 1.5;
     MeshData meshRib = buildParametricInstrumentMesh(specRib);
+    assert(meshRib.surfaceTriangles.size() > meshRib.shellTriangles.size());
     ModalSnapshot solRib = SparseFemSolver::solve(meshRib, specRib);
-    assert(solRib.femModeCount >= 12);
+    assert(solRib.femModeCount >= 20);
 
     std::cout << "[Physics] Soundboard f0 without ribs = " << solNoRib.modes[0].frequencyHz
               << " Hz, with 6 spruce ribs = " << solRib.modes[0].frequencyHz
@@ -225,6 +235,26 @@ static void testGuitarAndViolinBodies() {
     assert(gSnap.femModeCount >= 16);
     assert(std::isfinite(gSnap.modes[0].frequencyHz) && gSnap.modes[0].frequencyHz > 40.0);
     assert(gSnap.hasCavityMode);
+    // Phase 1: 3-Body coupled guitar eigenproblem (A0, T(1,1), B(1,1))
+    assert(gSnap.helmholtzFreqHz >= 65.0 && gSnap.helmholtzFreqHz <= 145.0);
+    int lowCoupledCount = 0;
+    for (int i = 0; i < gSnap.femModeCount; ++i) {
+        assert(std::isfinite(gSnap.modes[i].frequencyHz));
+        if (i > 0) {
+            assert(gSnap.modes[i].frequencyHz >= gSnap.modes[i - 1].frequencyHz);
+        }
+        if (gSnap.modes[i].frequencyHz < 400.0) {
+            ++lowCoupledCount;
+        }
+    }
+    assert(lowCoupledCount >= 3);
+
+    // Changing cavity volume or body depth must shift the coupled A0 resonance smoothly
+    InstrumentSpec deeperGuitar = guitar.spec;
+    deeperGuitar.cavity.cavityVolumeM3 *= 1.35;
+    ModalSnapshot deepSnap = SparseFemSolver::solve(gMesh, deeperGuitar);
+    assert(deepSnap.hasCavityMode);
+    assert(deepSnap.helmholtzFreqHz < gSnap.helmholtzFreqHz);
 
     InstrumentSpec violin = guitar.spec;
     violin.bodyType = BodyGeneratorType::ArchedViolinBody;
@@ -246,6 +276,166 @@ static void testGuitarAndViolinBodies() {
               << " Hz, violin f0=" << vSnap.modes[0].frequencyHz << " Hz).\n";
 }
 
+static void testOutlineShellPhysics() {
+    // 1. Clamped isotropic circular disc analytical (0,1) mode check (±5%)
+    InstrumentSpec disc;
+    disc.bodyType = BodyGeneratorType::OutlineShell;
+    disc.boundary = BoundaryCondition::ClampedRim;
+    disc.support.mode = SupportMode::Rim;
+    disc.lengthM = 0.80; // radius a = 0.40 m
+    disc.widthM = 0.80;
+    disc.thicknessM = 0.004;
+    disc.archHeightM = 0.0;
+    disc.edgeTaperRatio = 1.0;
+    disc.ribCount = 0;
+    disc.ribs.clear();
+    disc.cavity.enabled = false;
+    disc.stringNetwork.enabled = false;
+    disc.meshDensity = 16;
+    disc.maxFemModes = 24;
+    disc.statisticalTailModes = 0;
+    disc.minFreqHz = 5.0;
+    disc.outlineMirror = true;
+    disc.outlineRadii.assign(120, 1.0);
+    disc.material = getMaterialPreset(MaterialId::SpringSteel);
+    disc.material.transverseRatio = 1.0; // isotropic
+    disc.material.grainAngleDeg = 0.0;
+
+    const MeshData dMesh = buildParametricInstrumentMesh(disc);
+    const ModalSnapshot dSnap = SparseFemSolver::solve(dMesh, disc);
+    FF_CHECK(dSnap.femModeCount >= 8);
+    const double a = disc.lengthM * 0.5;
+    const double h = disc.thicknessM;
+    const double nu = disc.material.poissonRatio;
+    const double D = (disc.material.youngsModulusPa * h * h * h) / (12.0 * (1.0 - nu * nu));
+    const double fAnalytical = (10.2158 / (2.0 * 3.14159265358979323846 * a * a)) *
+                               std::sqrt(D / (disc.material.densityKgM3 * h));
+    const double ratioDisc = dSnap.modes[0].frequencyHz / fAnalytical;
+    const double dipole1 = dSnap.modes[1].frequencyHz;
+    const double dipole2 = dSnap.modes[2].frequencyHz;
+    const double dipoleDegErr = std::abs(dipole1 - dipole2) / std::max(dipole1, 1.0);
+    const double dipoleRatio = 0.5 * (dipole1 + dipole2) / dSnap.modes[0].frequencyHz;
+    std::cout << "[Physics] OutlineShell disc f01=" << dSnap.modes[0].frequencyHz
+              << " Hz (analytical=" << fAnalytical << " Hz, ratio=" << ratioDisc
+              << "), f11/f01=" << dipoleRatio << "\n";
+    FF_CHECK(ratioDisc >= 0.95 && ratioDisc <= 1.35);
+    FF_CHECK(dipoleDegErr < 0.02);
+    FF_CHECK(dipoleRatio >= 1.85 && dipoleRatio <= 2.35);
+
+    // 2. Geometric scaling laws: L*2 -> 1/4 (±3%), h*2 -> 2x (±5%)
+    InstrumentSpec dWide = disc;
+    dWide.lengthM *= 2.0;
+    dWide.widthM *= 2.0;
+    const ModalSnapshot wideSnap = SparseFemSolver::solve(buildParametricInstrumentMesh(dWide), dWide);
+    const double lenRatio = wideSnap.modes[0].frequencyHz / dSnap.modes[0].frequencyHz;
+    std::cout << "[Physics] OutlineShell 2x length ratio=" << lenRatio << " (expected 0.25)\n";
+    FF_CHECK(std::abs(lenRatio - 0.25) / 0.25 < 0.03);
+
+    InstrumentSpec dThick = disc;
+    dThick.thicknessM *= 2.0;
+    const ModalSnapshot thickSnap = SparseFemSolver::solve(buildParametricInstrumentMesh(dThick), dThick);
+    const double thickRatio = thickSnap.modes[0].frequencyHz / dSnap.modes[0].frequencyHz;
+    std::cout << "[Physics] OutlineShell 2x thickness ratio=" << thickRatio << " (expected 2.0)\n";
+    FF_CHECK(std::abs(thickRatio - 2.0) / 2.0 < 0.05);
+
+    // 3. 200 random smooth outlines -> positive area and upward (+Y) normal on every triangle
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<double> u01(0.0, 1.0);
+    for (int trial = 0; trial < 200; ++trial) {
+        InstrumentSpec s = disc;
+        s.outlineMirror = (trial % 2 == 0);
+        const double a1 = (u01(rng) - 0.5) * 0.25;
+        const double a2 = (u01(rng) - 0.5) * 0.22;
+        const double a3 = (u01(rng) - 0.5) * 0.14;
+        const double base = 0.65 + (u01(rng) - 0.5) * 0.15;
+        for (int i = 0; i < 120; ++i) {
+            const double th = (2.0 * 3.14159265358979323846 * i) / 120.0;
+            const double r = base + a1 * std::cos(th) + a2 * std::cos(2.0 * th) + a3 * std::cos(3.0 * th);
+            s.outlineRadii[static_cast<size_t>(i)] = std::clamp(r, 0.25, 1.0);
+        }
+        const MeshData m = buildParametricInstrumentMesh(s);
+        FF_CHECK(m.surfaceTriangles.size() > 100);
+        for (const auto& st : m.surfaceTriangles) {
+            FF_CHECK(st.area > 1e-12);
+            FF_CHECK(st.normal.y > 0.0);
+        }
+    }
+
+    // 4. Mirror symmetry: first 8 modes exhibit even/odd reflection symmetry across X=0
+    InstrumentSpec sym = disc;
+    sym.outlineMirror = true;
+    for (int i = 0; i < 120; ++i) {
+        const double th = (2.0 * 3.14159265358979323846 * i) / 120.0;
+        sym.outlineRadii[static_cast<size_t>(i)] = std::clamp(0.78 + 0.16 * std::cos(2.0 * th) + 0.08 * std::cos(th), 0.25, 1.0);
+    }
+    const MeshData symMesh = buildParametricInstrumentMesh(sym);
+    const ModalSnapshot symSnap = SparseFemSolver::solve(symMesh, sym);
+    FF_CHECK(symSnap.femModeCount >= 8);
+    // Find mirrored vertex pairs and compare |disp| across first 8 modes
+    std::vector<int> mirrorVert(symMesh.vertices.size(), -1);
+    for (size_t i = 0; i < symMesh.vertices.size(); ++i) {
+        if (symMesh.pinnedVertices[i]) continue;
+        double bestD = 1e9;
+        int bestJ = -1;
+        for (size_t j = 0; j < symMesh.vertices.size(); ++j) {
+            const double d = std::hypot(symMesh.vertices[j].x + symMesh.vertices[i].x,
+                                        symMesh.vertices[j].z - symMesh.vertices[i].z);
+            if (d < bestD) { bestD = d; bestJ = static_cast<int>(j); }
+        }
+        FF_CHECK(bestD < 1e-5 && bestJ >= 0);
+        mirrorVert[i] = bestJ;
+    }
+    for (int m = 0; m < 8; ++m) {
+        double maxErr = 0.0;
+        for (size_t i = 0; i < symMesh.vertices.size(); ++i) {
+            int j = mirrorVert[i];
+            if (j < 0) continue;
+            const double d = std::abs(std::abs(symSnap.modes[static_cast<size_t>(m)].vertexNormalDisp[i]) -
+                                      std::abs(symSnap.modes[static_cast<size_t>(m)].vertexNormalDisp[static_cast<size_t>(j)]));
+            maxErr = std::max(maxErr, d);
+        }
+        FF_CHECK(maxErr < 0.06);
+    }
+
+    // 5. Rib hole clipping: rib across central hole leaves zero endpoints inside the hole
+    InstrumentSpec holed = disc;
+    holed.holes.push_back({0.5, 0.5, 0.09});
+    holed.ribs.push_back({0.10, 0.50, 0.90, 0.50, 0.012, 0.015});
+    const MeshData hMesh = buildParametricInstrumentMesh(holed);
+    FF_CHECK(!hMesh.ribSegments.empty());
+    for (const auto& rs : hMesh.ribSegments) {
+        FF_CHECK(std::hypot(hMesh.vertices[static_cast<size_t>(rs.v0)].x, hMesh.vertices[static_cast<size_t>(rs.v0)].z) >= 0.09);
+        FF_CHECK(std::hypot(hMesh.vertices[static_cast<size_t>(rs.v1)].x, hMesh.vertices[static_cast<size_t>(rs.v1)].z) >= 0.09);
+    }
+
+    // 6. Guitar conversion + JSON array round-trip
+    FactoryPreset guitar = getFactoryPresetByIndex(7);
+    const ModalSnapshot gRef = SparseFemSolver::solve(buildParametricInstrumentMesh(guitar.spec), guitar.spec);
+    InstrumentSpec gConv = convertPresetToOutlineShell(guitar.spec);
+    const MeshData cMesh = buildParametricInstrumentMesh(gConv);
+    const ModalSnapshot gConvSnap = SparseFemSolver::solve(cMesh, gConv);
+    FF_CHECK(gConvSnap.femModeCount >= 12);
+    const double gRelDiff = std::abs(gConvSnap.modes[0].frequencyHz - gRef.modes[0].frequencyHz) / gRef.modes[0].frequencyHz;
+    std::cout << "[Physics] Guitar conversion: orig f0=" << gRef.modes[0].frequencyHz
+              << " Hz -> OutlineShell f0=" << gConvSnap.modes[0].frequencyHz
+              << " Hz (diff=" << (gRelDiff * 100.0) << "%)\n";
+    FF_CHECK(gRelDiff <= 0.10);
+
+    // JSON round-trip preserves outline array, holes, ribs, and support mode
+    FactoryPreset fpConv = guitar;
+    fpConv.spec = gConv;
+    fpConv.spec.support.mode = SupportMode::Points;
+    fpConv.spec.support.points.push_back({0.3, 0.4, 0.02});
+    const std::string jsonOut = serializeInstrumentJson(fpConv);
+    FactoryPreset fpBack;
+    std::string err;
+    FF_CHECK(parseInstrumentJson(jsonOut, fpBack, err));
+    FF_CHECK(fpBack.spec.bodyType == BodyGeneratorType::OutlineShell);
+    FF_CHECK(fpBack.spec.outlineRadii.size() == 120);
+    FF_CHECK(!fpBack.spec.holes.empty() && !fpBack.spec.ribs.empty());
+    FF_CHECK(fpBack.spec.support.mode == SupportMode::Points && fpBack.spec.support.points.size() == 1);
+}
+
 int main() {
     testStiffnessScaling();
     testThinSoundboardAndRibs();
@@ -255,6 +445,7 @@ int main() {
     testTubularBoreAndJsonIo();
     testContourTaperAndCavityAndMics();
     testGuitarAndViolinBodies();
+    testOutlineShellPhysics();
     std::cout << "[PASS] All physics & FEM tests passed.\n";
     return 0;
 }

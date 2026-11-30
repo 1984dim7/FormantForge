@@ -16,7 +16,32 @@ enum class BodyGeneratorType : int {
     CustomMesh         = 5, // Imported .OBJ / .STL tetrahedralized mesh
     TubularBore        = 6, // 3D hollow wind tube (flute / clarinet / chime tube)
     AcousticGuitarBody = 7, // Figure-8 acoustic guitar soundboard + soundhole + X-bracing
-    ArchedViolinBody   = 8  // Figure-8 carved arched violin/cello belly + f-holes + bass bar
+    ArchedViolinBody   = 8, // Figure-8 carved arched violin/cello belly + f-holes + bass bar
+    OutlineShell       = 9, // Workshop custom 2D polar-radius shell plate + holes + ribs
+    LatheBody          = 10 // Workshop revolved profile shell/solid
+};
+
+enum class SupportMode : int {
+    Rim    = 0,
+    Free   = 1,
+    Points = 2
+};
+
+struct HoleSpec {
+    double u = 0.5;
+    double v = 0.5;
+    double radiusM = 0.04;
+};
+
+struct ClampPoint {
+    double u = 0.5;
+    double v = 0.5;
+    double radiusM = 0.025;
+};
+
+struct SupportSpec {
+    SupportMode mode = SupportMode::Rim;
+    std::vector<ClampPoint> points;
 };
 
 enum class MaterialId : int {
@@ -63,6 +88,9 @@ struct RibSpec {
 struct StringNetworkSpec {
     bool enabled = false;
     int numDisplayStrings = 18;
+    int stringMaterial = 0; // 0=Steel, 1=Nylon, 2=PhosphorBronze, 3=Gut, 4=Titanium
+    double stringGaugeMm = 0.65;
+    double stringTensionN = 75.0;
     double bridgeU = 0.55;
     double bridgeV = 0.45;
     double anchorU = 0.12;
@@ -128,6 +156,15 @@ struct InstrumentSpec {
     // 1D String Network coupling
     StringNetworkSpec stringNetwork;
 
+    // Shape Workshop parametric contours & structural features (W1/W4)
+    std::vector<double> outlineRadii;   // 120 normalized radii r(theta) in [0.25, 1.0], empty = legacy
+    bool outlineMirror = true;
+    std::vector<double> latheRadii;     // 64 revolved profile distances
+    double latheOpenAngleRad = 0.0;
+    double wallThicknessM = 0.008;
+    std::vector<HoleSpec> holes;        // up to 4 planar holes
+    SupportSpec support;
+
     // Solver tuning
     int maxFemModes = 96;
     int statisticalTailModes = 48;
@@ -155,6 +192,18 @@ struct SynthParams {
     // Mallet roll / bounce [Hz]: 0 = single strike, (0,3] = decaying rebounds, >3 = held tremolo roll.
     float rollRate = 0.0f;
     float masterGain = 0.82f;
+
+    // 3D Acoustic Room & Radiation Space (0=Anechoic, 1=Workshop, 2=RecitalStudio, 3=ConcertHall, 4=Cathedral)
+    int roomType = 2;
+    float roomMix = 0.28f;
+    float roomSize = 1.0f;
+
+    // 3 Playing Architectures: 0=Instrument, 1=SpatialPercussion, 2=ForgeSampler
+    int playMode = 0;
+    int samplerRoot = 60;
+    float samplerAttack = 0.004f;
+    float samplerRelease = 0.45f;
+    bool samplerLoop = false;
 };
 
 struct FactoryPreset {

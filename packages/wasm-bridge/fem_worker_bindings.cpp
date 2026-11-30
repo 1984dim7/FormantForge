@@ -153,6 +153,8 @@ val packageSolutionToJs(const MeshData& mesh,
     res.set("materialId", static_cast<int>(spec.material.id));
     res.set("bodyType", static_cast<int>(spec.bodyType));
     res.set("presetName", spec.presetName);
+    res.set("stringMaterial", spec.stringNetwork.stringMaterial);
+    res.set("stringGaugeMm", spec.stringNetwork.stringGaugeMm);
     return res;
 }
 
@@ -225,6 +227,10 @@ std::string getFactoryPresetsJson() {
             << "\"cavityEnabled\":" << (p.spec.cavity.enabled ? "true" : "false") << ","
             << "\"soundholeRadiusM\":" << p.spec.cavity.soundholeRadiusM << ","
             << "\"stringsEnabled\":" << (p.spec.stringNetwork.enabled ? "true" : "false") << ","
+            << "\"stringCount\":" << p.spec.stringNetwork.numDisplayStrings << ","
+            << "\"stringMaterial\":" << p.spec.stringNetwork.stringMaterial << ","
+            << "\"stringGaugeMm\":" << p.spec.stringNetwork.stringGaugeMm << ","
+            << "\"stringTensionN\":" << p.spec.stringNetwork.stringTensionN << ","
             << "\"bridgeU\":" << p.spec.stringNetwork.bridgeU << ","
             << "\"bridgeV\":" << p.spec.stringNetwork.bridgeV
             << "},"
@@ -242,7 +248,15 @@ std::string getFactoryPresetsJson() {
             << "\"nonlinearity\":" << p.synth.nonlinearity << ","
             << "\"stereoWidth\":" << p.synth.stereoWidth << ","
             << "\"masterGain\":" << p.synth.masterGain << ","
-            << "\"rollRate\":" << p.synth.rollRate
+            << "\"rollRate\":" << p.synth.rollRate << ","
+            << "\"roomType\":" << p.synth.roomType << ","
+            << "\"roomMix\":" << p.synth.roomMix << ","
+            << "\"roomSize\":" << p.synth.roomSize << ","
+            << "\"playMode\":" << p.synth.playMode << ","
+            << "\"samplerRoot\":" << p.synth.samplerRoot << ","
+            << "\"samplerAttack\":" << p.synth.samplerAttack << ","
+            << "\"samplerRelease\":" << p.synth.samplerRelease << ","
+            << "\"samplerLoop\":" << (p.synth.samplerLoop ? "true" : "false")
             << "}"
             << "}";
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AcousticSpace.hpp"
 #include "Exciter.hpp"
 #include "ModalBank.hpp"
 #include "WaveguideBore.hpp"
@@ -17,11 +18,25 @@ namespace ff::dsp {
 constexpr int kMaxVoices = 12;
 constexpr int kNumBankSlots = 3;
 constexpr int kVisualModeCount = 64;
+constexpr int kVisualWaveSamples = 128;
+constexpr int kSamplerMaxFrames = 120000; // 2.5 s @ 48 kHz
 // MIDI channel slots for MPE expression: 0 = global (all channels), 1..16 = per-note channels.
 constexpr int kNumExprChannels = 17;
 
+struct SamplerBuffer {
+    std::array<float, kSamplerMaxFrames> left{};
+    std::array<float, kSamplerMaxFrames> right{};
+    int numFrames = 0;
+    double sampleRate = 48000.0;
+    int rootNote = 60;
+    int loopStart = 0;
+    int loopEnd = 0;
+    bool valid = false;
+};
+
 struct VisualTelemetry {
     std::array<float, kVisualModeCount> modeEnergy{};
+    std::array<float, kVisualWaveSamples> waveform{};
     int activeModeCount = 0;
     int lastStrikeVertex = 0;
     float strikeFlash = 0.0f;
@@ -85,6 +100,10 @@ public:
 
     double getSampleRate() const noexcept { return sampleRate_; }
 
+    // Offline sweet-spot capture into pre-allocated SamplerBuffer slot (zero dynamic allocs).
+    int captureSweetSpot(int rootNote, float velocity = 0.90f) noexcept;
+    const SamplerBuffer& getPublishedSamplerBuffer() const noexcept;
+
     // Diagnostics / test hooks (call from the audio thread or while audio is stopped).
     // Loop energy of stringA+stringB for the first active voice playing midiNote (0 if none).
     float voiceStringEnergy(int midiNote) const noexcept;
@@ -124,6 +143,11 @@ private:
         HammerExciter hammer;
         WaveguideString stringA;
         WaveguideString stringB;
+        WaveguideString stringC; // Trichord 3rd unison string (middle/treble piano)
+        bool useStringC = false;
+        float hammerHpIn = 0.0f;
+        float hammerHpOut = 0.0f;
+        float hammerLpState = 0.0f;
         WaveguideBore bore;
         VoiceModalBank modal;
 
@@ -132,6 +156,14 @@ private:
         // Bridge-velocity weights for the first kBridgeModes modal slots.
         std::array<float, 8> bridgeW{};
         float ownBridge = 0.0f; // persisted own bridge contribution (previous block end)
+
+        // Forge -> Sampler playback state (plain PODs: RT-safe)
+        bool isSamplerVoice = false;
+        double samplePos = 0.0;
+        double sampleRateRatio = 1.0;
+        float envGain = 0.0f;
+        float envAttackStep = 0.01f;
+        float envReleaseMul = 0.999f;
     };
 
     enum class EventType : uint8_t {
@@ -174,9 +206,11 @@ private:
     std::array<float, kNumExprChannels> chanBend_{};     // semitones
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;
     float dcInR_ = 0.0f, dcOutR_ = 0.0f;
+    float limiterEnv_ = 0.0f;
 
-    // Previous-sample tanh-bounded sum of top-8-mode bridge velocities over all active voices.
+    // Previous-sample raw and tanh-bounded sum of top-8-mode bridge velocities over all active voices.
     float sharedBridgeVel_ = 0.0f;
+    float bridgeRawSum_ = 0.0f;
 
     // Triple-buffered ModalBankData slots allocated once in constructor.
     std::array<std::unique_ptr<ModalBankData>, kNumBankSlots> bankSlots_;
@@ -192,10 +226,19 @@ private:
 
     SpscQueue<Event, 1024> eventQueue_;
     std::array<Voice, kMaxVoices> voices_{};
+    AcousticSpace space_;
+
+    // Pre-allocated double-buffered Sweet-Spot Sampler + offline capture voice
+    std::array<std::unique_ptr<SamplerBuffer>, 2> samplerSlots_;
+    std::atomic<int> publishedSamplerSlot_{0};
+    int currentSamplerSlot_ = 0;
+    std::unique_ptr<Voice> captureVoice_;
 
     // Lock-free visual telemetry double-buffer
     std::array<VisualTelemetry, 2> visBuffers_{};
     std::atomic<int> visPublishedIdx_{0};
+    std::array<float, 256> waveRing_{};
+    int waveWritePos_ = 0;
     int lastStrikeVertex_ = 0;
     float strikeFlash_ = 0.0f;
 };

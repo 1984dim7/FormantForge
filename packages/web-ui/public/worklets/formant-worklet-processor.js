@@ -60,6 +60,47 @@ class FormantWorkletProcessor extends AudioWorkletProcessor {
         this.wasm.wasm_dsp_sustain(msg.down ? 1 : 0);
       } else if (msg.type === 'all-notes-off') {
         this.wasm.wasm_dsp_all_notes_off();
+      } else if (msg.type === 'capture-sweet-spot') {
+        const ok = this.wasm.wasm_dsp_capture_sweet_spot(msg.rootNote ?? 60, msg.velocity ?? 0.92);
+        const numFrames = ok ? this.wasm.wasm_dsp_get_sampler_frames() : 0;
+        const rootNote = ok ? this.wasm.wasm_dsp_get_sampler_root() : (msg.rootNote ?? 60);
+        const sr = this.wasm.wasm_dsp_get_sampler_sr() || sampleRate;
+        this.port.postMessage({
+          type: 'capture-result',
+          requestId: msg.requestId,
+          ok: ok === 1,
+          numFrames,
+          sampleRate: sr,
+          rootNote
+        });
+      } else if (msg.type === 'export-sampler-wav') {
+        const numFrames = this.wasm.wasm_dsp_get_sampler_frames();
+        const lPtr = this.wasm.wasm_dsp_get_sampler_l_ptr();
+        const rPtr = this.wasm.wasm_dsp_get_sampler_r_ptr();
+        const sr = this.wasm.wasm_dsp_get_sampler_sr() || sampleRate;
+        const rootNote = this.wasm.wasm_dsp_get_sampler_root();
+        if (numFrames > 0 && lPtr && rPtr) {
+          const heap = new Float32Array(this.wasm.memory.buffer);
+          const lCopy = heap.slice(lPtr >> 2, (lPtr >> 2) + numFrames);
+          const rCopy = heap.slice(rPtr >> 2, (rPtr >> 2) + numFrames);
+          this.port.postMessage({
+            type: 'sampler-pcm',
+            requestId: msg.requestId,
+            left: lCopy.buffer,
+            right: rCopy.buffer,
+            numFrames,
+            sampleRate: sr,
+            rootNote
+          }, [lCopy.buffer, rCopy.buffer]);
+        } else {
+          this.port.postMessage({
+            type: 'sampler-pcm',
+            requestId: msg.requestId,
+            numFrames: 0,
+            sampleRate: sr,
+            rootNote
+          });
+        }
       }
     };
   }
@@ -90,8 +131,9 @@ class FormantWorkletProcessor extends AudioWorkletProcessor {
     if (this.visCounter >= 6) {
       this.visCounter = 0;
       const visPtr = this.wasm.wasm_dsp_get_visual_ptr();
-      const visArr = new Float32Array(this.memory.buffer, visPtr, 68);
+      const visArr = new Float32Array(this.memory.buffer, visPtr, 196);
       const modeEnergy = visArr.slice(0, 64);
+      const waveform = visArr.slice(68, 196);
       this.port.postMessage(
         {
           type: 'telemetry',
@@ -99,9 +141,10 @@ class FormantWorkletProcessor extends AudioWorkletProcessor {
           activeModeCount: visArr[64] | 0,
           lastStrikeVertex: visArr[65] | 0,
           strikeFlash: visArr[66],
-          peakLevel: visArr[67]
+          peakLevel: visArr[67],
+          waveform
         },
-        [modeEnergy.buffer]
+        [modeEnergy.buffer, waveform.buffer]
       );
     }
     return true;

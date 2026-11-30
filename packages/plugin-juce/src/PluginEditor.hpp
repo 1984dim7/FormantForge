@@ -24,6 +24,7 @@ private:
     std::map<juce::String, juce::WebBrowserComponent::Resource> webAssets_;
     juce::WebBrowserComponent webView_;
     uint64_t lastSentRevision_ = 0;
+    uint64_t lastSentCaptureRevision_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FormantForgeEditor)
 };

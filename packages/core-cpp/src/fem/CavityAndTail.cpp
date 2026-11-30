@@ -1,5 +1,7 @@
 #include "formant/fem/CavityAndTail.hpp"
 #include "formant/common/Types.hpp"
+#include <Eigen/Dense>
+#include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -11,44 +13,160 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
                                ModalSnapshot& snapshot) {
     if (!spec.cavity.enabled || mesh.vertices.empty()) return;
 
-    constexpr double cAir = 343.0; // m/s at 20C
+    constexpr double cAir = 343.0;   // m/s at 20C
+    constexpr double rhoAir = 1.204; // kg/m^3 at 20C
     double r = std::max(spec.cavity.soundholeRadiusM, 0.008);
-    double area = kPi * r * r;
+    double Ah = kPi * r * r;
     double V = std::max(spec.cavity.cavityVolumeM3, 5e-4);
     double L_eff = std::max(spec.cavity.neckLengthM, 0.004) + 1.65 * r;
 
-    double fH = (cAir / kTwoPi) * std::sqrt(area / (V * L_eff));
+    const size_t nv = mesh.vertices.size();
+    const bool threeBodyBox =
+        spec.bodyType == BodyGeneratorType::AcousticGuitarBody ||
+        spec.bodyType == BodyGeneratorType::ArchedViolinBody ||
+        spec.bodyType == BodyGeneratorType::HollowBox ||
+        (spec.bodyType == BodyGeneratorType::OutlineShell && spec.cavity.enabled);
+
+    // Locate first uncoupled structural FEM mode to solve Christensen-Vistisen 3-body Top-Back-Cavity coupling
+    int topModeIdx = -1;
+    for (size_t i = 0; i < snapshot.modes.size(); ++i) {
+        if (!snapshot.modes[i].isCavityMode && !snapshot.modes[i].isStatisticalTail) {
+            topModeIdx = static_cast<int>(i);
+            break;
+        }
+    }
+
+    double fH = (cAir / kTwoPi) * std::sqrt(Ah / (V * L_eff));
     fH = std::clamp(fH, 32.0, 1200.0);
 
-    AcousticModeData cav;
-    cav.frequencyHz = fH;
-    cav.omega = kTwoPi * fH;
-    cav.dampingRate = std::clamp(0.022 * cav.omega, 2.5, 48.0);
-    cav.leftGain = 0.58f;
-    cav.rightGain = 0.58f;
-    cav.isCavityMode = true;
-    cav.isStatisticalTail = false;
+    if (threeBodyBox && topModeIdx >= 0) {
+        AcousticModeData& topMode = snapshot.modes[static_cast<size_t>(topModeIdx)];
+        const double fTopUncoupled = std::clamp(topMode.frequencyHz, 55.0, 900.0);
+        const double omegaT = kTwoPi * fTopUncoupled;
+        // Back plate (typically stiffer hardwood) sits ~1.30x above uncoupled spruce top fundamental
+        const double omegaB = kTwoPi * (fTopUncoupled * 1.30);
 
-    const size_t nv = mesh.vertices.size();
-    cav.vertexNormalDisp.assign(nv, 0.0f);
-    cav.vertexDisp3D.assign(nv, Vec3f{0.0f, 0.0f, 0.0f});
+        const Vec3 sz = mesh.bbox.size();
+        const double plateArea = std::max(0.02, sz.x * sz.z * 0.72);
+        const double At = 0.55 * plateArea;
+        const double Ab = 0.50 * plateArea;
+        const double mt = std::max(0.012, 0.25 * spec.material.densityKgM3 * std::max(spec.thicknessM, 0.002) * plateArea);
+        const double mb = std::max(0.015, 0.25 * 840.0 * 0.0028 * plateArea);
 
-    // Spatial breathing sensitivity strongest near soundhole UV
-    for (size_t i = 0; i < nv; ++i) {
-        double du = mesh.uvCoords[i][0] - spec.cavity.soundholeU;
-        double dv = mesh.uvCoords[i][1] - spec.cavity.soundholeV;
-        double w = std::exp(-(du * du + dv * dv) / 0.14);
-        cav.vertexNormalDisp[i] = static_cast<float>(w);
-        cav.vertexDisp3D[i] = {
-            static_cast<float>(mesh.normals[i].x * w * 0.4),
-            static_cast<float>(mesh.normals[i].y * w * 0.4),
-            static_cast<float>(mesh.normals[i].z * w * 0.4)
-        };
+        // Volume-displacement generalized mass matrix M_q and stiffness matrix K_q
+        const double M_t = mt / (At * At);
+        const double M_b = mb / (Ab * Ab);
+        const double M_h = (rhoAir * L_eff) / Ah;
+        const double gammaA = (rhoAir * cAir * cAir) / V;
+
+        const double K_t = M_t * omegaT * omegaT;
+        const double K_b = M_b * omegaB * omegaB;
+
+        Eigen::Matrix3d M = Eigen::Matrix3d::Zero();
+        M(0, 0) = M_t;
+        M(1, 1) = M_b;
+        M(2, 2) = M_h;
+
+        Eigen::Matrix3d K;
+        K << K_t + gammaA, gammaA,       gammaA,
+             gammaA,       K_b + gammaA, gammaA,
+             gammaA,       gammaA,       gammaA;
+
+        Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::Matrix3d> ges(K, M);
+        if (ges.info() == Eigen::Success) {
+            const auto evals = ges.eigenvalues();
+            const auto evecs = ges.eigenvectors();
+
+            double f0Coupled = std::sqrt(std::max(100.0, evals(0))) / kTwoPi;
+            double f1Coupled = std::sqrt(std::max(100.0, evals(1))) / kTwoPi;
+            double f2Coupled = std::sqrt(std::max(100.0, evals(2))) / kTwoPi;
+            f0Coupled = std::clamp(f0Coupled, 35.0, 1000.0);
+            f1Coupled = std::clamp(f1Coupled, f0Coupled + 8.0, 1500.0);
+            f2Coupled = std::clamp(f2Coupled, f1Coupled + 8.0, 2200.0);
+
+            fH = f0Coupled;
+            // Update fundamental top-plate mode to the true cavity+back coupled T(1,1) frequency
+            topMode.frequencyHz = f1Coupled;
+            topMode.omega = kTwoPi * f1Coupled;
+
+            auto makeCavityShape = [&](double holeWeight, double plateWeight) {
+                std::vector<float> disp(nv, 0.0f);
+                for (size_t i = 0; i < nv; ++i) {
+                    double du = mesh.uvCoords[i][0] - spec.cavity.soundholeU;
+                    double dv = mesh.uvCoords[i][1] - spec.cavity.soundholeV;
+                    double wHole = std::exp(-(du * du + dv * dv) / 0.14);
+                    double u = mesh.uvCoords[i][0];
+                    double v = mesh.uvCoords[i][1];
+                    double wPlate = std::sin(kPi * u) * std::sin(kPi * v);
+                    disp[i] = static_cast<float>(holeWeight * wHole + plateWeight * wPlate);
+                }
+                return disp;
+            };
+
+            // Coupled A0 (Helmholtz air + out-of-phase plate compliance)
+            const double radA0 = std::clamp(std::abs(evecs(0, 0) + 0.45 * evecs(1, 0) + evecs(2, 0)) * std::sqrt(M_h), 0.25, 0.95);
+            AcousticModeData modeA0;
+            modeA0.frequencyHz = f0Coupled;
+            modeA0.omega = kTwoPi * f0Coupled;
+            modeA0.dampingRate = std::clamp(0.020 * modeA0.omega, 2.2, 42.0);
+            modeA0.leftGain = static_cast<float>(0.62 * radA0);
+            modeA0.rightGain = static_cast<float>(0.62 * radA0);
+            modeA0.isCavityMode = true;
+            modeA0.isStatisticalTail = false;
+            modeA0.vertexNormalDisp = makeCavityShape(0.85, -0.25);
+            modeA0.vertexDisp3D.assign(nv, Vec3f{0.0f, 0.0f, 0.0f});
+            for (size_t i = 0; i < nv; ++i) {
+                float s = modeA0.vertexNormalDisp[i] * 0.35f;
+                modeA0.vertexDisp3D[i] = {
+                    static_cast<float>(mesh.normals[i].x * s),
+                    static_cast<float>(mesh.normals[i].y * s),
+                    static_cast<float>(mesh.normals[i].z * s)
+                };
+            }
+            snapshot.modes.push_back(std::move(modeA0));
+
+            // Coupled B(1,1) (Hardwood Back-plate coupled breathing resonance)
+            const double radB11 = std::clamp(std::abs(evecs(0, 2) + 0.55 * evecs(1, 2) + evecs(2, 2)) * std::sqrt(M_b), 0.20, 0.85);
+            AcousticModeData modeB11;
+            modeB11.frequencyHz = f2Coupled;
+            modeB11.omega = kTwoPi * f2Coupled;
+            modeB11.dampingRate = std::clamp(0.024 * modeB11.omega, 3.0, 58.0);
+            modeB11.leftGain = static_cast<float>(0.44 * radB11);
+            modeB11.rightGain = static_cast<float>(0.40 * radB11);
+            modeB11.isCavityMode = true;
+            modeB11.isStatisticalTail = false;
+            modeB11.vertexNormalDisp = makeCavityShape(-0.20, 0.72);
+            modeB11.vertexDisp3D.assign(nv, Vec3f{0.0f, 0.0f, 0.0f});
+            snapshot.modes.push_back(std::move(modeB11));
+        }
+    } else {
+        AcousticModeData cav;
+        cav.frequencyHz = fH;
+        cav.omega = kTwoPi * fH;
+        cav.dampingRate = std::clamp(0.022 * cav.omega, 2.5, 48.0);
+        cav.leftGain = 0.58f;
+        cav.rightGain = 0.58f;
+        cav.isCavityMode = true;
+        cav.isStatisticalTail = false;
+        cav.vertexNormalDisp.assign(nv, 0.0f);
+        cav.vertexDisp3D.assign(nv, Vec3f{0.0f, 0.0f, 0.0f});
+
+        for (size_t i = 0; i < nv; ++i) {
+            double du = mesh.uvCoords[i][0] - spec.cavity.soundholeU;
+            double dv = mesh.uvCoords[i][1] - spec.cavity.soundholeV;
+            double w = std::exp(-(du * du + dv * dv) / 0.14);
+            cav.vertexNormalDisp[i] = static_cast<float>(w);
+            cav.vertexDisp3D[i] = {
+                static_cast<float>(mesh.normals[i].x * w * 0.4),
+                static_cast<float>(mesh.normals[i].y * w * 0.4),
+                static_cast<float>(mesh.normals[i].z * w * 0.4)
+            };
+        }
+        snapshot.modes.push_back(std::move(cav));
     }
 
     snapshot.hasCavityMode = true;
     snapshot.helmholtzFreqHz = fH;
-    snapshot.modes.push_back(std::move(cav));
 
     // Internal air column / box standing-wave cavity modes (FF-04)
     const Vec3 boxSize = mesh.bbox.size();

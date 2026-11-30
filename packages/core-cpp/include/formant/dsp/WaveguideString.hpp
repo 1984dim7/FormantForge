@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 
 namespace ff::dsp {
 
@@ -15,6 +16,8 @@ struct WaveguideString {
     float lpState = 0.0f;
     float apState = 0.0f;
     float apInPrev = 0.0f;
+    float ap2State = 0.0f;
+    float ap2InPrev = 0.0f;
     float apCoeff = 0.0f;
     float lossGain = 0.996f;
     float dampingCoeff = 0.2f;
@@ -26,7 +29,7 @@ struct WaveguideString {
     // Passive scattering bridge junction constants.
     // kBridgeTransmission: max fraction of the shared (tanh-bounded) bridge velocity injected
     // into the loop per sample. Reflection gain + transmission is kept strictly < kMaxScatterSum.
-    static constexpr float kBridgeTransmission = 0.0035f;
+    static constexpr float kBridgeTransmission = 0.0006f;
     static constexpr float kMaxScatterSum = 0.999f;
 
     // Sum of squared samples over the most recent loop period (diagnostic / telemetry).
@@ -47,10 +50,14 @@ struct WaveguideString {
         lpState = 0.0f;
         apState = 0.0f;
         apInPrev = 0.0f;
+        ap2State = 0.0f;
+        ap2InPrev = 0.0f;
         lastOut = 0.0f;
     }
 
     void configure(double freqHz, double sampleRate, float inharmonicity, float dampingScale) noexcept;
+    // RT-safe: populates the string delay loop with a physical triangular+noise pluck wave at pluckPosRatio.
+    void triggerPluck(float velocity, float hardness, float pluckPosRatio, uint32_t& rng) noexcept;
     // RT-safe: scales the configured pitch by freqRatio (>0) by changing the fractional delay only.
     void retune(float freqRatio) noexcept;
     // sharedBridgeVel: previous-sample bridge velocity of all voices, soft-clipped to [-1, 1].

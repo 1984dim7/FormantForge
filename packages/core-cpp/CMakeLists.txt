@@ -11,6 +11,7 @@ add_library(formant_core STATIC
     src/fem/SparseFemSolver.cpp
     src/dsp/WaveguideString.cpp
     src/dsp/WaveguideBore.cpp
+    src/dsp/AcousticSpace.cpp
     src/dsp/AudioEngine.cpp
 )
 

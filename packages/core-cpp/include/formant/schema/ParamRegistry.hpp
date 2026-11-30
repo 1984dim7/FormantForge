@@ -22,7 +22,15 @@ enum class ParamId : int {
     MasterGain = 11,
     PitchTracked = 12,
     RollRate = 13,
-    Count = 14
+    RoomType = 14,
+    RoomMix = 15,
+    RoomSize = 16,
+    PlayMode = 17,
+    SamplerRoot = 18,
+    SamplerAttack = 19,
+    SamplerRelease = 20,
+    SamplerLoop = 21,
+    Count = 22
 };
 
 struct ParamDescriptor {
@@ -51,7 +59,15 @@ inline const std::array<ParamDescriptor, static_cast<size_t>(ParamId::Count)>& g
         {ParamId::StereoWidth,     "stereoWidth",     "Stereo Width",     0.0f, 1.5f, 1.05f},
         {ParamId::MasterGain,      "masterGain",      "Master Gain",      0.0f, 1.5f, 0.82f},
         {ParamId::PitchTracked,    "pitchTracked",    "Pitch Tracked",    0.0f, 1.0f, 1.0f, true, true},
-        {ParamId::RollRate,        "rollRate",        "Mallet Roll / Bounce", 0.0f, 18.0f, 0.0f}
+        {ParamId::RollRate,        "rollRate",        "Mallet Roll / Bounce", 0.0f, 18.0f, 0.0f},
+        {ParamId::RoomType,        "roomType",        "Acoustic Room",    0.0f, 4.0f, 2.0f, false, true},
+        {ParamId::RoomMix,         "roomMix",         "Room Mix",         0.0f, 1.0f, 0.28f},
+        {ParamId::RoomSize,        "roomSize",        "Room Size",        0.5f, 2.0f, 1.0f},
+        {ParamId::PlayMode,        "playMode",        "Play Mode",        0.0f, 2.0f, 0.0f, false, true},
+        {ParamId::SamplerRoot,     "samplerRoot",     "Sampler Root",     36.0f, 84.0f, 60.0f, false, true},
+        {ParamId::SamplerAttack,   "samplerAttack",   "Sampler Attack",   0.001f, 0.5f, 0.004f},
+        {ParamId::SamplerRelease,  "samplerRelease",  "Sampler Release",  0.02f, 3.0f, 0.45f},
+        {ParamId::SamplerLoop,     "samplerLoop",     "Sampler Loop",     0.0f, 1.0f, 0.0f, true, true}
     }};
     return kParams;
 }
@@ -77,6 +93,26 @@ inline void applyParamToSynth(SynthParams& s, ParamId id, float v) {
         case ParamId::MasterGain: s.masterGain = v; break;
         case ParamId::PitchTracked: s.pitchTracked = (v >= 0.5f); break;
         case ParamId::RollRate: s.rollRate = v < 0.0f ? 0.0f : (v > 18.0f ? 18.0f : v); break;
+        case ParamId::RoomType: {
+            int iv = static_cast<int>(v + 0.5f);
+            s.roomType = iv < 0 ? 0 : (iv > 4 ? 4 : iv);
+            break;
+        }
+        case ParamId::RoomMix: s.roomMix = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); break;
+        case ParamId::RoomSize: s.roomSize = v < 0.5f ? 0.5f : (v > 2.0f ? 2.0f : v); break;
+        case ParamId::PlayMode: {
+            int iv = static_cast<int>(v + 0.5f);
+            s.playMode = iv < 0 ? 0 : (iv > 2 ? 2 : iv);
+            break;
+        }
+        case ParamId::SamplerRoot: {
+            int iv = static_cast<int>(v + 0.5f);
+            s.samplerRoot = iv < 36 ? 36 : (iv > 84 ? 84 : iv);
+            break;
+        }
+        case ParamId::SamplerAttack: s.samplerAttack = v < 0.001f ? 0.001f : (v > 0.5f ? 0.5f : v); break;
+        case ParamId::SamplerRelease: s.samplerRelease = v < 0.02f ? 0.02f : (v > 3.0f ? 3.0f : v); break;
+        case ParamId::SamplerLoop: s.samplerLoop = (v >= 0.5f); break;
         case ParamId::Count: break;
     }
 }

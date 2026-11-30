@@ -5,7 +5,8 @@
 
 namespace ff::dsp {
 
-// 4x-oversampled Hertz nonlinear contact hammer exciter: F = k * max(0, delta)^1.5
+// 4x-oversampled Stulov hysteretic nonlinear felt contact hammer exciter:
+// F(delta) = K * max(0, delta^p - eps/tau * int delta^p e^(-(t-tau_0)/tau) dtau_0)
 struct HammerExciter {
     bool active = false;
     double pos = 0.0;
@@ -13,10 +14,18 @@ struct HammerExciter {
     double bodyPos = 0.0;
     double bodyVel = 0.0;
     double mass = 0.012;
-    double stiffness = 1.0e7;
+    double stiffness = 1.0e8;
     double bodyStiffness = 1.2e6;
     double bodyDamp = 180.0;
     double peakForce = 1.0;
+    double contactElapsed = 0.0;
+
+    // Stulov wool-felt nonlinearity & relaxation hysteresis POD state (100% RT-safe)
+    double feltExp = 2.6;
+    double hystEps = 0.42;
+    double hystTau = 0.00055;
+    double hystState = 0.0;
+    double strikeVel = 0.8;
 
     // --- Multi-bounce state (rollRate in (0, 3] Hz). All fields are plain PODs: RT-safe. ---
     bool flightPending = false;   // mallet is airborne between rebounds
@@ -37,6 +46,7 @@ struct HammerExciter {
         active = false;
         flightPending = false;
         hitsRemaining = 0;
+        hystState = 0.0;
     }
 
     // rollRate == 0: single strike. 0 < rollRate <= 3 Hz: ballistic multi-bounce (2..5 impacts).
@@ -45,10 +55,20 @@ struct HammerExciter {
         double v = std::clamp(static_cast<double>(velocity), 0.05, 1.0);
         double h = std::clamp(static_cast<double>(hardness), 0.0, 1.0);
 
-        mass = 0.018 - 0.013 * h;
-        stiffness = std::pow(10.0, 5.8 + 2.4 * h);
-        launchSpeed = 1.4 + 4.8 * v;
-        peakForce = std::max(0.25, 0.45 * launchSpeed * std::sqrt(mass * stiffness * 1e-4));
+        strikeVel = v;
+        feltExp = 2.2 + 0.75 * h;
+        hystEps = 0.55 - 0.24 * h;
+        hystTau = 0.00055;
+        mass = 0.015 - 0.009 * h;
+        stiffness = std::pow(10.0, 7.6 + 2.2 * h);
+        // Quadratic hammer speed curve (pp -> slow/wide contact, ff -> fast/crisp contact)
+        launchSpeed = 0.65 + 5.6 * v * v;
+
+        // Analytical Hertz-Stulov reference peak force at unit velocity for clean dynamic scaling
+        const double vRefSpeed = 0.65 + 5.6;
+        const double maxEnergy = 0.5 * (feltExp + 1.0) * mass * vRefSpeed * vRefSpeed;
+        const double refDeltaMax = std::pow(std::max(maxEnergy / stiffness, 1e-18), 1.0 / (feltExp + 1.0));
+        peakForce = std::max(0.5, 0.75 * stiffness * std::pow(refDeltaMax, feltExp));
 
         flightPending = false;
         flightRemaining = 0.0;
@@ -70,6 +90,8 @@ struct HammerExciter {
     void launch(double speedScale) noexcept {
         active = true;
         flightPending = false;
+        contactElapsed = 0.0;
+        hystState = 0.0;
         pos = -1e-4;
         vel = launchSpeed * speedScale;
         bodyPos = 0.0;
@@ -89,15 +111,21 @@ struct HammerExciter {
             }
             return 0.0f;
         }
+        contactElapsed += dt;
         const int subSteps = 4;
         const double subDt = dt / static_cast<double>(subSteps);
+        const double alphaH = 1.0 - std::exp(-subDt / hystTau);
         double accumForce = 0.0;
 
         for (int s = 0; s < subSteps; ++s) {
             double delta = pos - bodyPos;
             double f = 0.0;
             if (delta > 0.0) {
-                f = stiffness * delta * std::sqrt(delta); // delta^1.5
+                double dp = std::pow(delta, feltExp);
+                hystState += alphaH * (dp - hystState);
+                f = stiffness * std::max(0.0, dp - hystEps * hystState);
+            } else {
+                hystState += alphaH * (0.0 - hystState);
             }
             vel += (-f / mass) * subDt;
             pos += vel * subDt;
@@ -109,7 +137,7 @@ struct HammerExciter {
             accumForce += f;
         }
 
-        if (pos < -3e-4 && vel < 0.0) {
+        if ((pos < -3e-4 && vel < 0.0) || contactElapsed > 0.035) {
             active = false;
             if (hitsRemaining > 0) {
                 ++bounceIndex;

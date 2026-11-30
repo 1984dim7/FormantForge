@@ -205,15 +205,18 @@ std::vector<FactoryPreset> getFactoryPresets() {
         p.synth.pitchTracked = true;
         p.synth.strikeU = 0.52f;
         p.synth.strikeV = 0.46f;
-        p.synth.hammerHardness = 0.60f;
-        p.synth.dampingScale = 0.85f;
-        p.synth.brightness = 0.56f;
-        p.synth.stringMix = 0.82f;
-        p.synth.stringInharmonicity = 0.34f;
-        p.synth.unisonDetune = 0.22f;
+        p.synth.hammerHardness = 0.58f;
+        p.synth.dampingScale = 0.78f;
+        p.synth.brightness = 0.62f;
+        p.synth.stringMix = 0.88f;
+        p.synth.stringInharmonicity = 0.36f;
+        p.synth.unisonDetune = 0.24f;
         p.synth.nonlinearity = 0.14f;
-        p.synth.stereoWidth = 1.05f;
-        p.synth.masterGain = 0.82f;
+        p.synth.stereoWidth = 1.08f;
+        p.synth.masterGain = 0.84f;
+        p.synth.roomType = 2;
+        p.synth.roomMix = 0.32f;
+        p.synth.roomSize = 1.05f;
         presets.push_back(p);
     }
 
@@ -494,14 +497,17 @@ std::vector<FactoryPreset> getFactoryPresets() {
         p.synth.strikeU = 0.50f;
         p.synth.strikeV = 0.50f;
         p.synth.hammerHardness = 0.62f;
-        p.synth.dampingScale = 0.75f;
-        p.synth.brightness = 0.64f;
-        p.synth.stringMix = 0.86f;
+        p.synth.dampingScale = 0.65f;
+        p.synth.brightness = 0.68f;
+        p.synth.stringMix = 0.90f;
         p.synth.stringInharmonicity = 0.16f;
         p.synth.unisonDetune = 0.09f;
         p.synth.nonlinearity = 0.10f;
         p.synth.stereoWidth = 1.12f;
         p.synth.masterGain = 0.84f;
+        p.synth.roomType = 2;
+        p.synth.roomMix = 0.34f;
+        p.synth.roomSize = 1.0f;
         presets.push_back(p);
     }
 

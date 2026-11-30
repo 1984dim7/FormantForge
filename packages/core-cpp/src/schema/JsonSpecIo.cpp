@@ -64,6 +64,76 @@ std::string extractStr(const std::string& json, const std::string& key, const st
     return json.substr(q1 + 1, q2 - q1 - 1);
 }
 
+std::string findArrayBody(const std::string& json, const std::string& key, bool& found) {
+    found = false;
+    std::string needle = "\"" + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return "";
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return "";
+    pos++;
+    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) pos++;
+    if (pos >= json.size() || json[pos] != '[') return "";
+    int depth = 0;
+    bool inStr = false;
+    for (size_t i = pos; i < json.size(); ++i) {
+        char ch = json[i];
+        if (ch == '"' && (i == 0 || json[i - 1] != '\\')) inStr = !inStr;
+        if (inStr) continue;
+        if (ch == '[') depth++;
+        else if (ch == ']') {
+            depth--;
+            if (depth == 0) {
+                found = true;
+                return json.substr(pos + 1, i - pos - 1);
+            }
+        }
+    }
+    return "";
+}
+
+std::vector<double> extractDoubleArray(const std::string& json, const std::string& key, bool& found) {
+    std::vector<double> out;
+    std::string body = findArrayBody(json, key, found);
+    if (!found) return out;
+    size_t i = 0;
+    while (i < body.size()) {
+        while (i < body.size() && (std::isspace(static_cast<unsigned char>(body[i])) || body[i] == ',')) i++;
+        if (i >= body.size()) break;
+        char* endPtr = nullptr;
+        double v = std::strtod(body.c_str() + i, &endPtr);
+        if (endPtr == body.c_str() + i) break;
+        out.push_back(v);
+        i = static_cast<size_t>(endPtr - body.c_str());
+    }
+    return out;
+}
+
+std::vector<std::string> extractObjectArray(const std::string& json, const std::string& key, bool& found) {
+    std::vector<std::string> items;
+    std::string body = findArrayBody(json, key, found);
+    if (!found) return items;
+    int depth = 0;
+    bool inStr = false;
+    size_t start = std::string::npos;
+    for (size_t i = 0; i < body.size(); ++i) {
+        char ch = body[i];
+        if (ch == '"' && (i == 0 || body[i - 1] != '\\')) inStr = !inStr;
+        if (inStr) continue;
+        if (ch == '{') {
+            if (depth == 0) start = i;
+            depth++;
+        } else if (ch == '}') {
+            depth--;
+            if (depth == 0 && start != std::string::npos) {
+                items.push_back(body.substr(start, i - start + 1));
+                start = std::string::npos;
+            }
+        }
+    }
+    return items;
+}
+
 std::string escapeJson(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -81,13 +151,13 @@ InstrumentSpec parseFlatSpecJson(const std::string& jsonText, const InstrumentSp
     InstrumentSpec spec = (presetIdx >= 0) ? getFactoryPresetByIndex(presetIdx).spec : fallback;
 
     spec.bodyType = static_cast<BodyGeneratorType>(
-        std::clamp(static_cast<int>(extractNum(jsonText, "bodyType", static_cast<double>(spec.bodyType))), 0, 8));
+        std::clamp(static_cast<int>(extractNum(jsonText, "bodyType", static_cast<double>(spec.bodyType))), 0, 10));
     spec.boundary = static_cast<BoundaryCondition>(
         std::clamp(static_cast<int>(extractNum(jsonText, "boundary", static_cast<double>(spec.boundary))), 0, 4));
 
     spec.lengthM = std::clamp(extractNum(jsonText, "lengthM", spec.lengthM), 0.06, 2.5);
     spec.widthM = std::clamp(extractNum(jsonText, "widthM", spec.widthM), 0.014, 1.8);
-    spec.thicknessM = std::clamp(extractNum(jsonText, "thicknessM", spec.thicknessM), 0.0015, 0.09);
+    spec.thicknessM = std::clamp(extractNum(jsonText, "thicknessM", spec.thicknessM), 0.0008, 0.09);
     spec.archHeightM = std::clamp(extractNum(jsonText, "archHeightM", spec.archHeightM), 0.0, 0.12);
     spec.undercutDepth = std::clamp(extractNum(jsonText, "undercutDepth", spec.undercutDepth), 0.0, 0.72);
     spec.waistCurve = std::clamp(extractNum(jsonText, "waistCurve", spec.waistCurve), 0.0, 1.0);
@@ -127,8 +197,76 @@ InstrumentSpec parseFlatSpecJson(const std::string& jsonText, const InstrumentSp
         extractNum(jsonText, "soundholeRadiusM", spec.cavity.soundholeRadiusM), 0.008, 0.25);
 
     spec.stringNetwork.enabled = extractNum(jsonText, "stringsEnabled", spec.stringNetwork.enabled ? 1.0 : 0.0) >= 0.5;
+    spec.stringNetwork.numDisplayStrings = std::clamp(
+        static_cast<int>(extractNum(jsonText, "stringCount", spec.stringNetwork.numDisplayStrings)), 1, 24);
+    spec.stringNetwork.stringMaterial = std::clamp(
+        static_cast<int>(extractNum(jsonText, "stringMaterial", spec.stringNetwork.stringMaterial)), 0, 4);
+    spec.stringNetwork.stringGaugeMm = std::clamp(
+        extractNum(jsonText, "stringGaugeMm", spec.stringNetwork.stringGaugeMm), 0.20, 2.50);
+    spec.stringNetwork.stringTensionN = std::clamp(
+        extractNum(jsonText, "stringTensionN", spec.stringNetwork.stringTensionN), 15.0, 220.0);
     spec.stringNetwork.bridgeU = std::clamp(extractNum(jsonText, "bridgeU", spec.stringNetwork.bridgeU), 0.1, 0.9);
     spec.stringNetwork.bridgeV = std::clamp(extractNum(jsonText, "bridgeV", spec.stringNetwork.bridgeV), 0.1, 0.9);
+
+    bool foundArr = false;
+    auto outline = extractDoubleArray(jsonText, "outline", foundArr);
+    if (foundArr) {
+        spec.outlineRadii.clear();
+        for (double v : outline) spec.outlineRadii.push_back(std::clamp(v, 0.25, 1.0));
+    }
+    spec.outlineMirror = extractNum(jsonText, "outlineMirror", spec.outlineMirror ? 1.0 : 0.0) >= 0.5;
+
+    auto lathe = extractDoubleArray(jsonText, "lathe", foundArr);
+    if (foundArr) {
+        spec.latheRadii.clear();
+        for (double v : lathe) spec.latheRadii.push_back(std::clamp(v, 0.05, 1.0));
+    }
+    spec.latheOpenAngleRad = std::clamp(extractNum(jsonText, "latheOpenAngleRad", spec.latheOpenAngleRad), 0.0, 3.14);
+    spec.wallThicknessM = std::clamp(extractNum(jsonText, "wallThicknessM", spec.wallThicknessM), 0.0008, 0.09);
+
+    auto holeObjs = extractObjectArray(jsonText, "holes", foundArr);
+    if (foundArr) {
+        spec.holes.clear();
+        for (size_t i = 0; i < holeObjs.size() && i < 4; ++i) {
+            HoleSpec h;
+            h.u = std::clamp(extractNum(holeObjs[i], "u", 0.5), 0.05, 0.95);
+            h.v = std::clamp(extractNum(holeObjs[i], "v", 0.5), 0.05, 0.95);
+            h.radiusM = std::clamp(extractNum(holeObjs[i], "radiusM", 0.04), 0.004, 0.4);
+            spec.holes.push_back(h);
+        }
+    }
+
+    auto ribObjs = extractObjectArray(jsonText, "ribs", foundArr);
+    if (foundArr) {
+        spec.ribs.clear();
+        for (size_t i = 0; i < ribObjs.size() && i < 12; ++i) {
+            RibSpec r;
+            r.uStart = std::clamp(extractNum(ribObjs[i], "uStart", 0.15), 0.02, 0.98);
+            r.vStart = std::clamp(extractNum(ribObjs[i], "vStart", 0.15), 0.02, 0.98);
+            r.uEnd = std::clamp(extractNum(ribObjs[i], "uEnd", 0.85), 0.02, 0.98);
+            r.vEnd = std::clamp(extractNum(ribObjs[i], "vEnd", 0.85), 0.02, 0.98);
+            r.width = std::clamp(extractNum(ribObjs[i], "width", 0.014), 0.002, 0.06);
+            r.height = std::clamp(extractNum(ribObjs[i], "height", spec.ribHeightM), 0.002, 0.06);
+            spec.ribs.push_back(r);
+        }
+    }
+
+    if (jsonText.find("\"support\"") != std::string::npos) {
+        std::string supBlock = findSection(jsonText, "support");
+        spec.support.mode = static_cast<SupportMode>(
+            std::clamp(static_cast<int>(extractNum(supBlock, "mode", static_cast<double>(spec.support.mode))), 0, 2));
+        auto ptObjs = extractObjectArray(supBlock, "points", foundArr);
+        if (foundArr) {
+            spec.support.points.clear();
+            for (size_t i = 0; i < ptObjs.size() && i < 6; ++i) {
+                ClampPoint cp;
+                cp.u = std::clamp(extractNum(ptObjs[i], "u", 0.5), 0.02, 0.98);
+                cp.v = std::clamp(extractNum(ptObjs[i], "v", 0.5), 0.02, 0.98);
+                cp.radiusM = std::clamp(extractNum(ptObjs[i], "radiusM", 0.025), 0.005, 0.15);
+                spec.support.points.push_back(cp);
+            }
+        }
+    }
     return spec;
 }
 
@@ -167,6 +305,14 @@ bool parseInstrumentJson(const std::string& jsonText,
     sp.stereoWidth = static_cast<float>(std::clamp(extractNum(synthBlock, "stereoWidth", sp.stereoWidth), 0.0, 1.5));
     sp.masterGain = static_cast<float>(std::clamp(extractNum(synthBlock, "masterGain", sp.masterGain), 0.0, 1.5));
     sp.rollRate = static_cast<float>(std::clamp(extractNum(synthBlock, "rollRate", sp.rollRate), 0.0, 18.0));
+    sp.roomType = std::clamp(static_cast<int>(extractNum(synthBlock, "roomType", sp.roomType)), 0, 4);
+    sp.roomMix = static_cast<float>(std::clamp(extractNum(synthBlock, "roomMix", sp.roomMix), 0.0, 1.0));
+    sp.roomSize = static_cast<float>(std::clamp(extractNum(synthBlock, "roomSize", sp.roomSize), 0.5, 2.0));
+    sp.playMode = std::clamp(static_cast<int>(extractNum(synthBlock, "playMode", sp.playMode)), 0, 2);
+    sp.samplerRoot = std::clamp(static_cast<int>(extractNum(synthBlock, "samplerRoot", sp.samplerRoot)), 36, 84);
+    sp.samplerAttack = static_cast<float>(std::clamp(extractNum(synthBlock, "samplerAttack", sp.samplerAttack), 0.001, 0.5));
+    sp.samplerRelease = static_cast<float>(std::clamp(extractNum(synthBlock, "samplerRelease", sp.samplerRelease), 0.02, 3.0));
+    sp.samplerLoop = extractNum(synthBlock, "samplerLoop", sp.samplerLoop ? 1.0 : 0.0) >= 0.5;
     outPreset.synth = sp;
 
     return true;
@@ -209,9 +355,61 @@ std::string serializeInstrumentJson(const FactoryPreset& p) {
         << "    \"cavityVolumeM3\": " << p.spec.cavity.cavityVolumeM3 << ",\n"
         << "    \"soundholeRadiusM\": " << p.spec.cavity.soundholeRadiusM << ",\n"
         << "    \"stringsEnabled\": " << (p.spec.stringNetwork.enabled ? "true" : "false") << ",\n"
+        << "    \"stringCount\": " << p.spec.stringNetwork.numDisplayStrings << ",\n"
+        << "    \"stringMaterial\": " << p.spec.stringNetwork.stringMaterial << ",\n"
+        << "    \"stringGaugeMm\": " << p.spec.stringNetwork.stringGaugeMm << ",\n"
+        << "    \"stringTensionN\": " << p.spec.stringNetwork.stringTensionN << ",\n"
         << "    \"bridgeU\": " << p.spec.stringNetwork.bridgeU << ",\n"
-        << "    \"bridgeV\": " << p.spec.stringNetwork.bridgeV << "\n"
-        << "  },\n"
+        << "    \"bridgeV\": " << p.spec.stringNetwork.bridgeV;
+    if (!p.spec.outlineRadii.empty()) {
+        oss << ",\n    \"outline\": [";
+        for (size_t i = 0; i < p.spec.outlineRadii.size(); ++i) {
+            if (i > 0) oss << ", ";
+            oss << p.spec.outlineRadii[i];
+        }
+        oss << "],\n    \"outlineMirror\": " << (p.spec.outlineMirror ? "true" : "false");
+    }
+    if (!p.spec.latheRadii.empty()) {
+        oss << ",\n    \"lathe\": [";
+        for (size_t i = 0; i < p.spec.latheRadii.size(); ++i) {
+            if (i > 0) oss << ", ";
+            oss << p.spec.latheRadii[i];
+        }
+        oss << "],\n    \"latheOpenAngleRad\": " << p.spec.latheOpenAngleRad
+            << ",\n    \"wallThicknessM\": " << p.spec.wallThicknessM;
+    }
+    if (!p.spec.holes.empty()) {
+        oss << ",\n    \"holes\": [";
+        for (size_t i = 0; i < p.spec.holes.size(); ++i) {
+            if (i > 0) oss << ", ";
+            oss << "{\"u\": " << p.spec.holes[i].u << ", \"v\": " << p.spec.holes[i].v
+                << ", \"radiusM\": " << p.spec.holes[i].radiusM << "}";
+        }
+        oss << "]";
+    }
+    if (!p.spec.ribs.empty()) {
+        oss << ",\n    \"ribs\": [";
+        for (size_t i = 0; i < p.spec.ribs.size(); ++i) {
+            if (i > 0) oss << ", ";
+            const auto& r = p.spec.ribs[i];
+            oss << "{\"uStart\": " << r.uStart << ", \"vStart\": " << r.vStart
+                << ", \"uEnd\": " << r.uEnd << ", \"vEnd\": " << r.vEnd
+                << ", \"width\": " << r.width << ", \"height\": " << r.height << "}";
+        }
+        oss << "]";
+    }
+    if (p.spec.bodyType == BodyGeneratorType::OutlineShell ||
+        p.spec.bodyType == BodyGeneratorType::LatheBody ||
+        !p.spec.support.points.empty()) {
+        oss << ",\n    \"support\": {\"mode\": " << static_cast<int>(p.spec.support.mode) << ", \"points\": [";
+        for (size_t i = 0; i < p.spec.support.points.size(); ++i) {
+            if (i > 0) oss << ", ";
+            const auto& pt = p.spec.support.points[i];
+            oss << "{\"u\": " << pt.u << ", \"v\": " << pt.v << ", \"radiusM\": " << pt.radiusM << "}";
+        }
+        oss << "]}";
+    }
+    oss << "\n  },\n"
         << "  \"synth\": {\n"
         << "    \"excitation\": " << static_cast<int>(p.synth.excitation) << ",\n"
         << "    \"pitchTracked\": " << (p.synth.pitchTracked ? "true" : "false") << ",\n"
@@ -226,7 +424,15 @@ std::string serializeInstrumentJson(const FactoryPreset& p) {
         << "    \"nonlinearity\": " << p.synth.nonlinearity << ",\n"
         << "    \"stereoWidth\": " << p.synth.stereoWidth << ",\n"
         << "    \"masterGain\": " << p.synth.masterGain << ",\n"
-        << "    \"rollRate\": " << p.synth.rollRate << "\n"
+        << "    \"rollRate\": " << p.synth.rollRate << ",\n"
+        << "    \"roomType\": " << p.synth.roomType << ",\n"
+        << "    \"roomMix\": " << p.synth.roomMix << ",\n"
+        << "    \"roomSize\": " << p.synth.roomSize << ",\n"
+        << "    \"playMode\": " << p.synth.playMode << ",\n"
+        << "    \"samplerRoot\": " << p.synth.samplerRoot << ",\n"
+        << "    \"samplerAttack\": " << p.synth.samplerAttack << ",\n"
+        << "    \"samplerRelease\": " << p.synth.samplerRelease << ",\n"
+        << "    \"samplerLoop\": " << (p.synth.samplerLoop ? "true" : "false") << "\n"
         << "  }\n"
         << "}\n";
     return oss.str();

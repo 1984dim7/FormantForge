@@ -23,7 +23,7 @@ AudioEngine& engine() {
 constexpr int kMaxBlockFrames = 1024;
 alignas(16) float g_outL[kMaxBlockFrames];
 alignas(16) float g_outR[kMaxBlockFrames];
-alignas(16) float g_visFlat[kVisualModeCount + 4];
+alignas(16) float g_visFlat[kVisualModeCount + 4 + kVisualWaveSamples];
 
 // Flat staging transfer buffers (eliminates any C++/JS struct layout coupling)
 constexpr int kMaxUploadF32 = kMaxModes * 5 + kMaxSpatialSlots * kMaxModes;
@@ -142,7 +142,39 @@ FF_EXPORT float* wasm_dsp_get_visual_ptr() {
     g_visFlat[kVisualModeCount + 1] = static_cast<float>(vt.lastStrikeVertex);
     g_visFlat[kVisualModeCount + 2] = vt.strikeFlash;
     g_visFlat[kVisualModeCount + 3] = vt.peakLevel;
+    for (int i = 0; i < kVisualWaveSamples; ++i) {
+        g_visFlat[kVisualModeCount + 4 + i] = vt.waveform[static_cast<size_t>(i)];
+    }
     return g_visFlat;
+}
+
+FF_EXPORT int wasm_dsp_capture_sweet_spot(int rootNote, float velocity) {
+    return engine().captureSweetSpot(rootNote, velocity) ? 1 : 0;
+}
+
+FF_EXPORT const float* wasm_dsp_get_sampler_l_ptr() {
+    const auto& sb = engine().getPublishedSamplerBuffer();
+    return sb.valid ? sb.left.data() : nullptr;
+}
+
+FF_EXPORT const float* wasm_dsp_get_sampler_r_ptr() {
+    const auto& sb = engine().getPublishedSamplerBuffer();
+    return sb.valid ? sb.right.data() : nullptr;
+}
+
+FF_EXPORT int wasm_dsp_get_sampler_frames() {
+    const auto& sb = engine().getPublishedSamplerBuffer();
+    return sb.valid ? sb.numFrames : 0;
+}
+
+FF_EXPORT int wasm_dsp_get_sampler_root() {
+    const auto& sb = engine().getPublishedSamplerBuffer();
+    return sb.valid ? sb.rootNote : 60;
+}
+
+FF_EXPORT float wasm_dsp_get_sampler_sr() {
+    const auto& sb = engine().getPublishedSamplerBuffer();
+    return sb.sampleRate;
 }
 
 } // extern "C"
