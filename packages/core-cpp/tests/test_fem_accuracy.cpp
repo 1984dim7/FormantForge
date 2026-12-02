@@ -920,6 +920,49 @@ int main() {
             record("SparseFemSolver physical damping: 5x30x400mm Al6061 bar mode 0",
                    expectedRate, dMode0, 0.05, 0.05);
         }
+
+        // 7. Norris-Photiadis per-mode plate curvature p_sigma: exact bilinear twist patch + free square plate solver
+        {
+            InstrumentSpec sqSpec = baseSpec();
+            sqSpec.lengthM = 0.25;
+            sqSpec.widthM = 0.25;
+            sqSpec.thicknessM = 0.005;
+            sqSpec.material = al;
+            sqSpec.minFreqHz = 20.0;
+            sqSpec.maxFemModes = 8;
+            sqSpec.usePhysicalDamping = true;
+            const MeshData sqMesh = buildSpecimenPlate(sqSpec.lengthM, sqSpec.widthM, sqSpec.thicknessM, 16, 16);
+
+            // (a) Exact bilinear twist w = x*z -> theta_x = -z, theta_y = -x -> kappa_1 = -kappa_2 -> p_sigma = 0
+            double sumTraceSq = 0.0, sumDet = 0.0;
+            for (const auto& st : sqMesh.shellTriangles) {
+                Vec3 pts[3];
+                Eigen::Matrix<double, 9, 1> ue;
+                for (int k = 0; k < 3; ++k) {
+                    pts[k] = sqMesh.vertices[static_cast<size_t>(st.v[k])];
+                    ue(3 * k + 0) = pts[k].x * pts[k].z;
+                    ue(3 * k + 1) = -pts[k].z;
+                    ue(3 * k + 2) = -pts[k].x;
+                }
+                accumulateShellModeCurvature(pts, st.thickness, al, ue, sumTraceSq, sumDet);
+            }
+            const double pTwist = plateThermoelasticParticipation(al.poissonRatio, sumTraceSq, sumDet);
+            record("shell curvature p_sigma: exact bilinear twist w=xz (1+p_sigma)", 1.0, 1.0 + pTwist, 1e-6, 1e-6);
+
+            // (b) Free square plate solver check: (1,1) twist strongly suppressed vs (2,0)+(0,2) saucer bending
+            const ModalSnapshot sqSnap = SparseFemSolver::solve(sqMesh, sqSpec);
+            const double f0 = sqSnap.modes.size() >= 3 ? sqSnap.modes[0].frequencyHz : 0.0;
+            const double d0 = sqSnap.modes.size() >= 3 ? sqSnap.modes[0].dampingRate : 0.0;
+            const double d2 = sqSnap.modes.size() >= 3 ? sqSnap.modes[2].dampingRate : 0.0;
+            const double twistNoTed = computePhysicalDampingRate(
+                f0, sqSpec.lengthM, sqSpec.widthM, sqSpec.thicknessM, al, true, 0.0);
+            const double beamTedRate = kPi * f0 * thermoelasticLossBeam(f0, sqSpec.thicknessM, al);
+            const double pEff0 = (beamTedRate > 0.0) ? ((d0 - twistNoTed) / beamTedRate) : 1.0;
+            if (!(d2 > 5.0 * d0) || !(pEff0 >= -1e-6 && pEff0 < 0.30)) {
+                std::printf("[FAIL] square plate twist check: d0=%.5f d2=%.5f pEff0=%.3f\n", d0, d2, pEff0);
+                return 1;
+            }
+        }
     }
 
     // ----------------------------------------------------------------------------------------------

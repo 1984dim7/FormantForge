@@ -260,9 +260,29 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
         mode.omega = omega;
         mode.frequencyHz = freqHz;
         if (spec.usePhysicalDamping) {
-            const double participation = isShell
-                ? ((1.0 + spec.material.poissonRatio) / (1.0 - spec.material.poissonRatio))
-                : 1.0;
+            double participation = 1.0;
+            if (isShell) {
+                double sumTraceSq = 0.0;
+                double sumDet = 0.0;
+                for (const auto& st : mesh.shellTriangles) {
+                    const Vec3 pts[3] = {
+                        mesh.vertices[static_cast<size_t>(st.v[0])],
+                        mesh.vertices[static_cast<size_t>(st.v[1])],
+                        mesh.vertices[static_cast<size_t>(st.v[2])]
+                    };
+                    Eigen::Matrix<double, 9, 1> ue = Eigen::Matrix<double, 9, 1>::Zero();
+                    for (int k = 0; k < 3; ++k) {
+                        for (int d = 0; d < 3; ++d) {
+                            const int gd = dofMap[static_cast<size_t>(st.v[k]) * 3 + static_cast<size_t>(d)];
+                            if (gd >= 0) ue(3 * k + d) = evecs(gd, idx);
+                        }
+                    }
+                    accumulateShellModeCurvature(pts, st.thickness, spec.material, ue, sumTraceSq, sumDet);
+                }
+                participation = (sumTraceSq > 1e-30 || std::abs(sumDet) > 1e-30)
+                    ? plateThermoelasticParticipation(spec.material.poissonRatio, sumTraceSq, sumDet)
+                    : ((1.0 + spec.material.poissonRatio) / (1.0 - spec.material.poissonRatio));
+            }
             const double dRate = computePhysicalDampingRate(
                 freqHz, spec.lengthM, spec.widthM, spec.thicknessM, spec.material, isShell, participation);
             mode.dampingRate = std::clamp(dRate, 1e-4, omega * 0.25);

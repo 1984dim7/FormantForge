@@ -171,6 +171,9 @@ Solved solveOnce(const SpecimenSpec& s, double L, double W, double T, double den
     MeshData mesh = bar ? buildSpecimenBar(L, W, T, div.nx, div.ny, div.nz) : buildSpecimenPlate(L, W, T, div.nx, div.nz);
 
     InstrumentSpec is;
+    is.lengthM = L;
+    is.widthM = W;
+    is.thicknessM = T;
     is.ribCount = 0;
     is.ribs.clear();
     is.cavity.enabled = false;
@@ -179,6 +182,7 @@ Solved solveOnce(const SpecimenSpec& s, double L, double W, double T, double den
     is.minFreqHz = 1.0;
     is.maxFreqHz = 1.3 * opt.maxFreqHz;
     is.maxFemModes = std::clamp(opt.maxModes + 8, 8, 120);
+    is.usePhysicalDamping = opt.physicalDamping;
     is.material = s.material;
     is.material.densityKgM3 = density;
     is.material.youngsModulusPa = s.material.youngsModulusPa * youngsScale;
@@ -191,6 +195,8 @@ Solved solveOnce(const SpecimenSpec& s, double L, double W, double T, double den
     out.ms = snap.solveTimeMs;
     out.strikeX = (s.strikeU - 0.5) * L;
     out.strikeZ = (s.strikeV - 0.5) * W;
+    const double sensorX = (s.sensorU - 0.5) * L;
+    const double sensorZ = (s.sensorV - 0.5) * W;
 
     double best = 0.0;
     std::vector<double> response;
@@ -204,15 +210,21 @@ Solved solveOnce(const SpecimenSpec& s, double L, double W, double T, double den
         double e;
         if (bar) {
             // The bar is struck on its top face, along the thickness direction.
-            e = std::abs(trilinear(m, div, L, W, T, out.strikeX, 0.5 * T, out.strikeZ, 1));
+            e = std::abs(trilinear(m, div, L, W, T, out.strikeX, 0.5 * T, out.strikeZ, 1)) * m.eigenvectorScale;
+            if (s.hasSensor) {
+                e *= std::abs(trilinear(m, div, L, W, T, sensorX, 0.5 * T, sensorZ, 1)) * m.eigenvectorScale;
+            }
             if (classify) classifyBarMode(m, div, W, T, pm.kind, pm.order);
         } else {
-            e = std::abs(bilinearNormal(m, div, L, W, out.strikeX, out.strikeZ));
+            e = std::abs(bilinearNormal(m, div, L, W, out.strikeX, out.strikeZ)) * m.eigenvectorScale;
+            if (s.hasSensor) {
+                e *= std::abs(bilinearNormal(m, div, L, W, sensorX, sensorZ)) * m.eigenvectorScale;
+            }
             pm.kind = "plate";
         }
-        e *= m.eigenvectorScale;
         response.push_back(e);
         best = std::max(best, e);
+        pm.response = e;
         out.modes.push_back(pm);
     }
     for (size_t i = 0; i < out.modes.size(); ++i) {
@@ -327,6 +339,10 @@ bool parseSpecimenJson(const std::string& text, SpecimenSpec& out, std::string& 
         mat.grainAngleDeg = overrides->numberOr("grain_angle_deg", mat.grainAngleDeg);
         mat.rayleighAlpha = overrides->numberOr("rayleigh_alpha", mat.rayleighAlpha);
         mat.rayleighBeta = overrides->numberOr("rayleigh_beta", mat.rayleighBeta);
+        mat.thermalExpansionPerK = overrides->numberOr("thermal_expansion_per_K", mat.thermalExpansionPerK);
+        mat.thermalConductivityWmK = overrides->numberOr("thermal_conductivity_W_mK", mat.thermalConductivityWmK);
+        mat.specificHeatJKgK = overrides->numberOr("specific_heat_J_kgK", mat.specificHeatJKgK);
+        mat.intrinsicLossFactor = overrides->numberOr("intrinsic_loss_factor", mat.intrinsicLossFactor);
     }
     if (!(mat.poissonRatio > 0.0 && mat.poissonRatio < 0.5)) {
         error = "\"poisson_ratio\" must be between 0 and 0.5";
@@ -341,6 +357,11 @@ bool parseSpecimenJson(const std::string& text, SpecimenSpec& out, std::string& 
     if (const JsonValue* st = root.find("strike")) {
         out.strikeU = std::clamp(st->numberOr("along_length", out.strikeU), 0.0, 1.0);
         out.strikeV = std::clamp(st->numberOr("across_width", out.strikeV), 0.0, 1.0);
+    }
+    if (const JsonValue* sn = root.find("sensor")) {
+        out.hasSensor = true;
+        out.sensorU = std::clamp(sn->numberOr("along_length", out.sensorU), 0.0, 1.0);
+        out.sensorV = std::clamp(sn->numberOr("across_width", out.sensorV), 0.0, 1.0);
     }
     if (const JsonValue* u = root.find("uncertainty")) {
         out.uLengthM = u->numberOr("length_mm", out.uLengthM * 1e3) * 1e-3;

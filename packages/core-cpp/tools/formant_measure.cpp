@@ -58,7 +58,7 @@ struct Args {
 };
 
 bool parseArgs(int argc, char** argv, int start, Args& a, std::string& err) {
-    static const char* kFlags[] = {"--no-sensitivity", "--no-convergence", "--quiet", "--help"};
+    static const char* kFlags[] = {"--no-sensitivity", "--no-convergence", "--physical-damping", "--quiet", "--help"};
     for (int i = start; i < argc; ++i) {
         const std::string s = argv[i];
         if (s.rfind("--", 0) == 0) {
@@ -111,6 +111,19 @@ bool applyStrike(const Args& a, SpecimenSpec& spec, std::string& err) {
     }
     spec.strikeU = u;
     spec.strikeV = v;
+    return true;
+}
+
+bool applySensor(const Args& a, SpecimenSpec& spec, std::string& err) {
+    if (!a.has("sensor")) return true;
+    double u = 0.0, v = 0.0;
+    if (std::sscanf(a.str("sensor").c_str(), "%lf,%lf", &u, &v) != 2 || u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) {
+        err = "--sensor wants two fractions between 0 and 1, like 1.0,0.0 (along the length, across the width)";
+        return false;
+    }
+    spec.hasSensor = true;
+    spec.sensorU = u;
+    spec.sensorV = v;
     return true;
 }
 
@@ -175,14 +188,20 @@ void printComparison(const Comparison& c) {
     const auto& an = c.analysis;
     const auto& pr = c.prediction;
     std::printf("\nModes matched with the model (strike at %.0f%% / %.0f%%)\n", 100.0 * c.specimen.strikeU, 100.0 * c.specimen.strikeV);
-    std::printf("\n  #  measured Hz  model Hz   as built   after scale   mode                 decay 1/s    T60 s    zeta       level\n");
+    std::printf("\n  #  measured Hz  model Hz   as built   after scale   mode                 decay 1/s  model 1/s     diff      T60 s       level\n");
     int row = 0;
     for (const auto& p : c.match.pairs) {
         ++row;
         const MeasuredMode& m = an.modes[static_cast<size_t>(c.measuredIndex[static_cast<size_t>(p.measured)])];
         const PredictedMode& q = pr.modes[static_cast<size_t>(p.predicted)];
         const std::string kind = q.kind.empty() ? "" : fmt("%s %d", q.kind.c_str(), q.order);
-        std::string decay = m.decayValid ? fmt("%9.3f  %7.2f  %9.2e", m.sigma, m.t60Sec, m.zeta) : "        -        -          -";
+        std::string decay;
+        if (m.decayValid) {
+            const double relPct = (q.sigma > 0.0) ? (100.0 * (m.sigma / q.sigma - 1.0)) : 0.0;
+            decay = fmt("%9.3f  %9.3f  %+6.1f%%  %7.2f", m.sigma, q.sigma, relPct, m.t60Sec);
+        } else {
+            decay = fmt("        -  %9.3f        -        -", q.sigma);
+        }
         std::printf("%3d  %10.3f  %9.3f  %+8.3f%%   %+8.3f%%   %-19s %s  %6.1f dB%s\n", row, m.frequencyHz, q.frequencyHz,
                     100.0 * (p.ratioAsIs - 1.0), 100.0 * (p.ratioAfterScale - 1.0), kind.c_str(), decay.c_str(), m.levelDb,
                     q.excited ? "" : "   (barely excited at this strike)");
@@ -268,7 +287,10 @@ std::string comparisonJson(const Comparison& c, const std::string& wavPath) {
         const PredictedMode& q = c.prediction.modes[static_cast<size_t>(p.predicted)];
         j += "    {\"measuredHz\": " + num(m.frequencyHz) + ", \"modelHz\": " + num(q.frequencyHz) + ", \"ratio\": " + num(p.ratioAsIs) +
              ", \"ratioAfterScale\": " + num(p.ratioAfterScale) + ", \"kind\": \"" + q.kind + "\", \"order\": " + std::to_string(q.order) +
-             ", \"levelDb\": " + num(m.levelDb) + ", \"decayValid\": " + (m.decayValid ? "true" : "false") + ", \"sigma\": " + num(m.sigma) +
+             ", \"levelDb\": " + num(m.levelDb) + ", \"amplitude\": " + num(m.amplitude) +
+             ", \"modelExcitationDb\": " + num(q.excitationDb) + ", \"modelResponse\": " + num(q.response) +
+             ", \"decayValid\": " + (m.decayValid ? "true" : "false") +
+             ", \"sigma\": " + num(m.sigma) + ", \"modelSigma\": " + num(q.sigma) +
              ", \"zeta\": " + num(m.zeta) + ", \"t60Sec\": " + num(m.t60Sec) + ", \"modelInputUncertaintyPercent\": " + num(q.inputUncertaintyPct) +
              ", \"modelMeshDifferencePercent\": " + num(q.discretizationPct) + "}" + (i + 1 < c.match.pairs.size() ? ",\n" : "\n");
     }
@@ -433,7 +455,7 @@ bool loadSpecimen(const std::string& path, const Args& a, SpecimenSpec& spec, st
         err = path + ": " + err;
         return false;
     }
-    return applyStrike(a, spec, err);
+    return applyStrike(a, spec, err) && applySensor(a, spec, err);
 }
 
 PredictOptions predictOptions(const Args& a, int defaultModes, double defaultMaxHz) {
@@ -444,6 +466,7 @@ PredictOptions predictOptions(const Args& a, int defaultModes, double defaultMax
     o.sensitivity = !a.has("no-sensitivity");
     o.checkConvergence = !a.has("no-convergence");
     o.youngsScale = a.num("stiffness", 1.0);
+    o.physicalDamping = a.has("physical-damping");
     return o;
 }
 

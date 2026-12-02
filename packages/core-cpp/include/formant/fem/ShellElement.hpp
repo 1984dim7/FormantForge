@@ -17,6 +17,14 @@ void assembleMindlinShellElement(const Vec3 p[3],
                                  Eigen::Matrix<double, 9, 9>& outKe,
                                  Eigen::Matrix<double, 9, 9>& outMe);
 
+// Integrates (kappa_1 + kappa_2)^2 dA and (kappa_1 * kappa_2) dA over one shell triangle for Norris-Photiadis TED.
+void accumulateShellModeCurvature(const Vec3 p[3],
+                                  double thickness,
+                                  const MaterialParams& mat,
+                                  const Eigen::Matrix<double, 9, 1>& ue,
+                                  double& sumTraceSq,
+                                  double& sumDet);
+
 // Computes a 2-node 6-DOF rib beam stiffener element ([w, theta_x, theta_y] at each node)
 // representing bending EI and torsional GJ along the rib axis.
 // plateThickness > 0 and flangeWidth > width make the rib a T-beam glued to the plate face: the bending stiffness

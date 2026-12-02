@@ -99,9 +99,19 @@ double unbaffledRadiationEfficiency(double freqHz,
     }
 
     const double kc = (2.0 * kPi * fc) / cAir;
-    const double kB = k * std::sqrt(fc / freqHz);
-    const double sub = (kPi / 8.0) * ((kb * kb * kb) / std::max(kB * lEff, 1.0e-6)) *
-                       std::pow(std::max(1.0 - freqHz / fc, 0.05), -1.5);
+    double sub = 0.0;
+    if (isPlate) {
+        const double ratio = freqHz / fc;
+        const double perimOverArea = 2.0 * (lengthM + widthM) / std::max(lengthM * widthM, 1.0e-12);
+        sub = (2.0 * perimOverArea / (kPi * kPi * std::max(kc, 1.0e-6))) *
+              std::pow(ratio, 1.5) *
+              std::pow(std::max(1.0 - ratio, 0.05), -0.5) *
+              dipFilter;
+    } else {
+        const double kB = k * std::sqrt(fc / freqHz);
+        sub = (kPi / 8.0) * ((kb * kb * kb) / std::max(kB * lEff, 1.0e-6)) *
+              std::pow(std::max(1.0 - freqHz / fc, 0.05), -1.5);
+    }
     const double dipArgFc = (kPi / 8.0) * (kc * bEff);
     const double superAtFc = (2.0 / std::sqrt(0.04)) * ((dipArgFc * dipArgFc) / (1.0 + dipArgFc * dipArgFc));
     return std::clamp(sub, 0.0, superAtFc);

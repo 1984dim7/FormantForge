@@ -259,6 +259,21 @@ int main() {
         expectTrue("decay fit: converges", ok);
         record("decay fit with noise floor: decay rate", sigma, fit.sigma, 0.1);
         record("decay fit with noise floor: noise power", N, fit.noisePower, 0.4);
+
+        // Regression: flat/noisy curve with sharp transient dip must never diverge to p.a = +600
+        std::vector<double> tDip, eDip;
+        double eDipMax = 0.0;
+        for (int j = 0; j < 40; ++j) {
+            const double tj = 0.25 + 0.05 * j;
+            const double val = (j == 20) ? 1e-12 : (1.0e-4 * (1.0 + 0.35 * (uni() - 0.5)));
+            eDipMax = std::max(eDipMax, val);
+            tDip.push_back(tj);
+            eDip.push_back(val);
+        }
+        DecayFit fitDip;
+        const bool okDip = fitEnergyDecay(tDip, eDip, fitDip);
+        expectTrue("decay fit flat+dip: converges without log-amplitude divergence",
+                   okDip && std::isfinite(fitDip.power0) && fitDip.power0 <= 1e7 * eDipMax);
     }
 
     // ---------------------------------------------------------------- many random sets of modes

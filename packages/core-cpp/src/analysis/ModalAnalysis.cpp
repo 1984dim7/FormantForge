@@ -126,6 +126,10 @@ bool fitEnergyDecay(const std::vector<double>& t, const std::vector<double>& E, 
     if (!(tau[J - 1] > 0.0)) return false;
 
     const double tiny = 1e-300;
+    double eMax = tiny;
+    for (double v : E) eMax = std::max(eMax, v);
+    const double aMin = std::log(tiny);
+    const double aMax = std::log(eMax) + 14.0;
     double eFirst = 0.5 * (E[0] + E[1]);
     eFirst = std::max(eFirst, tiny);
     const size_t tailN = std::max<size_t>(2, J / 6);
@@ -158,6 +162,7 @@ bool fitEnergyDecay(const std::vector<double>& t, const std::vector<double>& E, 
             a0 = my - slope * mx;
         }
     }
+    a0 = std::clamp(a0, aMin, aMax);
     const double b0 = std::log(decayed ? tail : 1e-6 * eFirst);
 
     struct Par {
@@ -190,7 +195,9 @@ bool fitEnergyDecay(const std::vector<double>& t, const std::vector<double>& E, 
         const Eigen::Vector3d g = Jac.transpose() * r;
         for (int d = 0; d < 3; ++d) A(d, d) += lambda * std::max(A(d, d), 1e-12);
         const Eigen::Vector3d delta = A.ldlt().solve(-g);
-        Par q{p.a + delta(0), std::clamp(p.s + delta(1), 0.0, 1e5), std::clamp(p.b + delta(2), -300.0, 300.0)};
+        Par q{std::clamp(p.a + delta(0), aMin, aMax),
+              std::clamp(p.s + delta(1), 0.0, 1e5),
+              std::clamp(p.b + delta(2), -300.0, 300.0)};
         evaluate(q, rNew, nullptr);
         const double newCost = rNew.squaredNorm();
         if (std::isfinite(newCost) && newCost < cost) {
@@ -503,11 +510,15 @@ bool analyzeImpact(const std::vector<double>& x, double fs, const ImpactAnalysis
                 mode.framesUsed = fit.framesAboveNoise;
                 // A decay that is over within a frame or two cannot be told from a step: the fit runs away to a huge rate.
                 const bool tooFast = !(fit.sigma * W < 6.0);
-                const double extrapolated = std::sqrt(fit.power0) * std::exp(fit.sigma * fr.tc[0]) / hannDecayGain(fit.sigma * W);
-                mode.amplitude = (!tooFast && std::isfinite(extrapolated)) ? extrapolated : fr.amp.front();
                 mode.beating = fit.framesAboveNoise >= 3 && fit.rmsLog > 0.35;
                 mode.decayWeak = fit.dropDb < 3.0;
                 mode.decayValid = fit.framesAboveNoise >= 5 && !mode.beating && !tooFast;
+                double maxFrameAmp = 0.0;
+                for (double fa : fr.amp) maxFrameAmp = std::max(maxFrameAmp, fa);
+                const double extrapolated = std::sqrt(fit.power0) * std::exp(fit.sigma * fr.tc[0]) / hannDecayGain(fit.sigma * W);
+                const bool useExtrap = mode.decayValid && std::isfinite(extrapolated) &&
+                                       extrapolated <= 10.0 * std::max(maxFrameAmp, fr.amp.front());
+                mode.amplitude = useExtrap ? extrapolated : fr.amp.front();
                 if (mode.beating) {
                     notes.push_back("energy does not fall as one exponential (close modes or noise): decay unreliable");
                 } else if (tooFast) {

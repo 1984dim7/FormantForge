@@ -21,6 +21,9 @@ struct SpecimenSpec {
     MaterialParams material;       // E (along the length / grain), nu, density, E_T / E_L, grain angle, Rayleigh damping
     double strikeU = 0.5;          // where the object was hit: fraction of the length from one end
     double strikeV = 0.5;          //                          fraction of the width from one edge
+    bool hasSensor = false;        // two-point FRF/accelerometer response if true
+    double sensorU = 0.5;
+    double sensorV = 0.5;
     // One-standard-deviation uncertainty of the measured numbers (calipers, kitchen scale), for the error bars.
     double uLengthM = 3.0e-4;
     double uWidthM = 2.0e-4;
@@ -46,11 +49,13 @@ struct PredictOptions {
     bool checkConvergence = true;  // also solve with refine = 1 and report the difference
     bool sensitivity = true;       // propagate the uncertainty of the measured dimensions and mass
     double youngsScale = 1.0;      // multiplies E: a stand-in for an object that is stiffer or softer than assumed
+    bool physicalDamping = false;  // use Lifshitz-Roukes TED + Norris-Photiadis plate + radiation damping
 };
 
 struct PredictedMode {
     double frequencyHz = 0.0;
     double excitationDb = 0.0;     // response to a force at the strike point, relative to the best excited mode
+    double response = 0.0;         // unnormalized |phi(strike)| (or |phi(strike)*phi(sensor)|) for cross-strike comparisons
     bool excited = true;
     std::string kind;              // bar: "bend-thickness", "bend-width", "torsion", "axial", "mixed"; plate: "plate"
     int order = 0;                 // bending: number of antinodes along the length; torsion/axial: number of nodes

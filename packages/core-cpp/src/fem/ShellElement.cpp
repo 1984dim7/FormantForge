@@ -52,6 +52,98 @@ double plateUniaxialModulusAlong(const MaterialParams& mat, double cx, double cz
     return 1.0 / std::max(a.dot(S * a), 1e-30);
 }
 
+static constexpr double kShellGp[3][3] = {{1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0},
+                                          {1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0},
+                                          {2.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0}};
+
+struct ShellKinematics {
+    double area = 0.0;
+    double thickness = 0.008;
+    double gLx[3]{0.0, 0.0, 0.0};
+    double gLy[3]{0.0, 0.0, 0.0};
+    double len[3]{0.0, 0.0, 0.0};
+    double phi[3]{0.0, 0.0, 0.0};
+    Eigen::Vector2d tang[3];
+    Eigen::Matrix3d Db = Eigen::Matrix3d::Zero();
+    double Gs = 0.0;
+    Eigen::Matrix<double, 12, 9> R = Eigen::Matrix<double, 12, 9>::Zero();
+};
+
+bool computeShellKinematics(const Vec3 p[3], double thickness, const MaterialParams& mat, ShellKinematics& out) {
+    using Eigen::Matrix2d;
+    using Eigen::Vector2d;
+
+    const double xs[3] = {p[0].x, p[1].x, p[2].x};
+    const double ys[3] = {p[0].z, p[1].z, p[2].z};
+    const double twoA = (xs[1] - xs[0]) * (ys[2] - ys[0]) - (xs[2] - xs[0]) * (ys[1] - ys[0]);
+    out.area = 0.5 * std::abs(twoA);
+    if (out.area < 1e-14) return false;
+
+    out.thickness = std::max(thickness, 1e-4);
+    const double t = out.thickness;
+    out.Db = platePlaneStress(mat) * (t * t * t / 12.0);
+    out.Gs = (5.0 / 6.0) * plateConstants(mat).GLT * t;
+
+    for (int i = 0; i < 3; ++i) {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        out.gLx[i] = (ys[j] - ys[k]) / twoA;
+        out.gLy[i] = (xs[k] - xs[j]) / twoA;
+    }
+
+    Vector2d nrm[3];
+    for (int k = 0; k < 3; ++k) {
+        const int a = (k + 1) % 3, b = (k + 2) % 3;
+        const Vector2d d(xs[b] - xs[a], ys[b] - ys[a]);
+        out.len[k] = std::max(d.norm(), 1e-12);
+        out.tang[k] = d / out.len[k];
+        nrm[k] = Vector2d(-out.tang[k].y(), out.tang[k].x());
+        const Eigen::Vector3d v(out.tang[k].x() * out.tang[k].x(),
+                                out.tang[k].y() * out.tang[k].y(),
+                                2.0 * out.tang[k].x() * out.tang[k].y());
+        const double Ds = std::max(v.dot(out.Db * v), 1e-30);
+        out.phi[k] = 12.0 * Ds / (out.Gs * out.len[k] * out.len[k]);
+    }
+
+    out.R.setZero();
+    for (int i = 0; i < 3; ++i) {
+        out.R(2 * i, 3 * i + 1) = 1.0;
+        out.R(2 * i + 1, 3 * i + 2) = 1.0;
+    }
+    for (int k = 0; k < 3; ++k) {
+        const int a = (k + 1) % 3, b = (k + 2) % 3;
+        const double c1 = 1.5 / (1.0 + out.phi[k]);
+        const Matrix2d P = 0.5 * nrm[k] * nrm[k].transpose() +
+                           (0.5 - 0.5 * c1) * out.tang[k] * out.tang[k].transpose();
+        const int row = 6 + 2 * k;
+        out.R.block<2, 2>(row, 3 * a + 1) += P;
+        out.R.block<2, 2>(row, 3 * b + 1) += P;
+        out.R.block<2, 1>(row, 3 * a) += (c1 / out.len[k]) * out.tang[k];
+        out.R.block<2, 1>(row, 3 * b) -= (c1 / out.len[k]) * out.tang[k];
+    }
+    return true;
+}
+
+Eigen::Matrix<double, 3, 12> curvatureMatrixAt(const double L[3], const double gLx[3], const double gLy[3]) {
+    double gx[6], gy[6];
+    for (int i = 0; i < 3; ++i) {
+        gx[i] = (4.0 * L[i] - 1.0) * gLx[i];
+        gy[i] = (4.0 * L[i] - 1.0) * gLy[i];
+    }
+    for (int k = 0; k < 3; ++k) {
+        const int a = (k + 1) % 3, b = (k + 2) % 3;
+        gx[3 + k] = 4.0 * (L[b] * gLx[a] + L[a] * gLx[b]);
+        gy[3 + k] = 4.0 * (L[b] * gLy[a] + L[a] * gLy[b]);
+    }
+    Eigen::Matrix<double, 3, 12> Gm = Eigen::Matrix<double, 3, 12>::Zero();
+    for (int m = 0; m < 6; ++m) {
+        Gm(0, 2 * m) = gx[m];
+        Gm(1, 2 * m + 1) = gy[m];
+        Gm(2, 2 * m) = gy[m];
+        Gm(2, 2 * m + 1) = gx[m];
+    }
+    return Gm;
+}
+
 } // namespace
 
 // 3-node plate-bending triangle, DOFs per node [w, theta_x, theta_y] with the convention
@@ -75,91 +167,21 @@ void assembleMindlinShellElement(const Vec3 p[3],
                                  Eigen::Matrix<double, 9, 9>& outMe) {
     using Eigen::Matrix;
     using Eigen::Matrix2d;
-    using Eigen::Vector2d;
 
     outKe.setZero();
     outMe.setZero();
 
-    // The plate lies in the X-Z plane; (x, y) below stand for (X, Z).
-    const double xs[3] = {p[0].x, p[1].x, p[2].x};
-    const double ys[3] = {p[0].z, p[1].z, p[2].z};
-    const double twoA = (xs[1] - xs[0]) * (ys[2] - ys[0]) - (xs[2] - xs[0]) * (ys[1] - ys[0]);
-    const double area = 0.5 * std::abs(twoA);
-    if (area < 1e-14) return;
-
-    const double t = std::max(thickness, 1e-4);
-    const Eigen::Matrix3d Db = platePlaneStress(mat) * (t * t * t / 12.0);
-    const double Gs = (5.0 / 6.0) * plateConstants(mat).GLT * t; // transverse shear rigidity per unit width
-
-    // Gradients of the area coordinates (signed 2A keeps this valid for either orientation).
-    double gLx[3], gLy[3];
-    for (int i = 0; i < 3; ++i) {
-        const int j = (i + 1) % 3, k = (i + 2) % 3;
-        gLx[i] = (ys[j] - ys[k]) / twoA;
-        gLy[i] = (xs[k] - xs[j]) / twoA;
-    }
-
-    // Edge k is opposite node k and runs from node (k+1)%3 to node (k+2)%3.
-    Vector2d tang[3], nrm[3];
-    double len[3], phi[3];
-    for (int k = 0; k < 3; ++k) {
-        const int a = (k + 1) % 3, b = (k + 2) % 3;
-        const Vector2d d(xs[b] - xs[a], ys[b] - ys[a]);
-        len[k] = std::max(d.norm(), 1e-12);
-        tang[k] = d / len[k];
-        nrm[k] = Vector2d(-tang[k].y(), tang[k].x());
-        const Eigen::Vector3d v(tang[k].x() * tang[k].x(), tang[k].y() * tang[k].y(), 2.0 * tang[k].x() * tang[k].y());
-        const double Ds = std::max(v.dot(Db * v), 1e-30);
-        phi[k] = 12.0 * Ds / (Gs * len[k] * len[k]);
-    }
-
-    // Linear map from the 9 element DOFs to the 12 rotation parameters
-    // (theta_x, theta_y at the 3 corners, then at the 3 mid-edge points).
-    Matrix<double, 12, 9> R = Matrix<double, 12, 9>::Zero();
-    for (int i = 0; i < 3; ++i) {
-        R(2 * i, 3 * i + 1) = 1.0;
-        R(2 * i + 1, 3 * i + 2) = 1.0;
-    }
-    for (int k = 0; k < 3; ++k) {
-        const int a = (k + 1) % 3, b = (k + 2) % 3;
-        const double c1 = 1.5 / (1.0 + phi[k]);
-        // Normal rotation: linear along the edge. Tangential rotation: Timoshenko beam relation.
-        const Matrix2d P = 0.5 * nrm[k] * nrm[k].transpose() + (0.5 - 0.5 * c1) * tang[k] * tang[k].transpose();
-        const int row = 6 + 2 * k;
-        R.block<2, 2>(row, 3 * a + 1) += P;
-        R.block<2, 2>(row, 3 * b + 1) += P;
-        R.block<2, 1>(row, 3 * a) += (c1 / len[k]) * tang[k];
-        R.block<2, 1>(row, 3 * b) -= (c1 / len[k]) * tang[k];
-    }
-
-    // 3-point interior rule: exact for the quadratic integrands below.
-    static const double gp[3][3] = {{1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0},
-                                    {1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0},
-                                    {2.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0}};
+    ShellKinematics kin;
+    if (!computeShellKinematics(p, thickness, mat, kin)) return;
+    const double area = kin.area;
+    const double t = kin.thickness;
 
     // Bending: kappa = [d theta_x/dx, d theta_y/dy, d theta_x/dy + d theta_y/dx].
     Matrix<double, 9, 9> Kb = Matrix<double, 9, 9>::Zero();
     for (int g = 0; g < 3; ++g) {
-        const double* L = gp[g];
-        double gx[6], gy[6];
-        for (int i = 0; i < 3; ++i) {
-            gx[i] = (4.0 * L[i] - 1.0) * gLx[i];
-            gy[i] = (4.0 * L[i] - 1.0) * gLy[i];
-        }
-        for (int k = 0; k < 3; ++k) {
-            const int a = (k + 1) % 3, b = (k + 2) % 3;
-            gx[3 + k] = 4.0 * (L[b] * gLx[a] + L[a] * gLx[b]);
-            gy[3 + k] = 4.0 * (L[b] * gLy[a] + L[a] * gLy[b]);
-        }
-        Matrix<double, 3, 12> Gm = Matrix<double, 3, 12>::Zero();
-        for (int m = 0; m < 6; ++m) {
-            Gm(0, 2 * m) = gx[m];
-            Gm(1, 2 * m + 1) = gy[m];
-            Gm(2, 2 * m) = gy[m];
-            Gm(2, 2 * m + 1) = gx[m];
-        }
-        const Matrix<double, 3, 9> B = Gm * R;
-        Kb += (area / 3.0) * (B.transpose() * Db * B);
+        const Matrix<double, 3, 12> Gm = curvatureMatrixAt(kShellGp[g], kin.gLx, kin.gLy);
+        const Matrix<double, 3, 9> B = Gm * kin.R;
+        Kb += (area / 3.0) * (B.transpose() * kin.Db * B);
     }
 
     // Shear: mean shear gap of edge k is a_k = (w_q - w_p)/L + 0.5 (theta_p + theta_q).t, and the edge shear is
@@ -170,21 +192,21 @@ void assembleMindlinShellElement(const Vec3 p[3],
         double f[3];
         for (int k = 0; k < 3; ++k) {
             const int a = (k + 1) % 3, b = (k + 2) % 3;
-            Ak(k, 3 * b) = 1.0 / len[k];
-            Ak(k, 3 * a) = -1.0 / len[k];
-            Ak(k, 3 * a + 1) = 0.5 * tang[k].x();
-            Ak(k, 3 * a + 2) = 0.5 * tang[k].y();
-            Ak(k, 3 * b + 1) = 0.5 * tang[k].x();
-            Ak(k, 3 * b + 2) = 0.5 * tang[k].y();
-            f[k] = phi[k] / (1.0 + phi[k]);
+            Ak(k, 3 * b) = 1.0 / kin.len[k];
+            Ak(k, 3 * a) = -1.0 / kin.len[k];
+            Ak(k, 3 * a + 1) = 0.5 * kin.tang[k].x();
+            Ak(k, 3 * a + 2) = 0.5 * kin.tang[k].y();
+            Ak(k, 3 * b + 1) = 0.5 * kin.tang[k].x();
+            Ak(k, 3 * b + 2) = 0.5 * kin.tang[k].y();
+            f[k] = kin.phi[k] / (1.0 + kin.phi[k]);
         }
         Matrix<double, 2, 9> Gam[3];
         bool ok = true;
         for (int i = 0; i < 3; ++i) {
             const int k1 = (i + 1) % 3, k2 = (i + 2) % 3;
             Matrix2d T;
-            T.row(0) = tang[k1].transpose();
-            T.row(1) = tang[k2].transpose();
+            T.row(0) = kin.tang[k1].transpose();
+            T.row(1) = kin.tang[k2].transpose();
             if (std::abs(T.determinant()) < 1e-6) {
                 ok = false; // needle triangle: keep the bending part only
                 break;
@@ -196,8 +218,8 @@ void assembleMindlinShellElement(const Vec3 p[3],
         }
         if (ok) {
             for (int g = 0; g < 3; ++g) {
-                const Matrix<double, 2, 9> Bs = gp[g][0] * Gam[0] + gp[g][1] * Gam[1] + gp[g][2] * Gam[2];
-                Ks += (area / 3.0) * Gs * (Bs.transpose() * Bs);
+                const Matrix<double, 2, 9> Bs = kShellGp[g][0] * Gam[0] + kShellGp[g][1] * Gam[1] + kShellGp[g][2] * Gam[2];
+                Ks += (area / 3.0) * kin.Gs * (Bs.transpose() * Bs);
             }
         }
     }
@@ -216,6 +238,25 @@ void assembleMindlinShellElement(const Vec3 p[3],
         }
         outMe(a * 3 + 1, a * 3 + 1) = rotInertia;
         outMe(a * 3 + 2, a * 3 + 2) = rotInertia;
+    }
+}
+
+void accumulateShellModeCurvature(const Vec3 p[3],
+                                  double thickness,
+                                  const MaterialParams& mat,
+                                  const Eigen::Matrix<double, 9, 1>& ue,
+                                  double& sumTraceSq,
+                                  double& sumDet) {
+    ShellKinematics kin;
+    if (!computeShellKinematics(p, thickness, mat, kin)) return;
+    const Eigen::Matrix<double, 12, 1> theta12 = kin.R * ue;
+    const double w = kin.area / 3.0;
+    for (int g = 0; g < 3; ++g) {
+        const Eigen::Vector3d kappa = curvatureMatrixAt(kShellGp[g], kin.gLx, kin.gLy) * theta12;
+        const double trace = kappa(0) + kappa(1);
+        const double det = kappa(0) * kappa(1) - 0.25 * kappa(2) * kappa(2);
+        sumTraceSq += w * trace * trace;
+        sumDet += w * det;
     }
 }
 
