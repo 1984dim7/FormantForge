@@ -5,10 +5,9 @@
   "type": "module",
   "scripts": {
     "sync:instruments": "node scripts/sync-instruments.mjs",
-    "sync:models": "node scripts/sync-models.mjs",
-    "predev": "node scripts/sync-instruments.mjs && node scripts/sync-models.mjs",
+    "predev": "node scripts/sync-instruments.mjs",
     "dev": "vite --port 5173",
-    "prebuild": "node scripts/sync-instruments.mjs && node scripts/sync-models.mjs",
+    "prebuild": "node scripts/sync-instruments.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173"
   },

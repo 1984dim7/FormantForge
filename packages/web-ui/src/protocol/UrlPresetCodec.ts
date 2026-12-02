@@ -71,7 +71,13 @@ const SYNTH_FIELDS: FieldDef<keyof SynthParamsJson>[] = [
   { key: 'nonlinearity', kind: 'float', min: 0, max: 1 },
   { key: 'stereoWidth', kind: 'float', min: 0, max: 1.5 },
   { key: 'masterGain', kind: 'float', min: 0, max: 1.4 },
-  { key: 'rollRate', kind: 'float', min: 0, max: 18 }
+  { key: 'rollRate', kind: 'float', min: 0, max: 18 },
+  { key: 'strikeAngle', kind: 'float', min: 0, max: 85 },
+  { key: 'surfaceTexture', kind: 'float', min: 0, max: 1 },
+  { key: 'fxMix', kind: 'float', min: 0, max: 1 },
+  { key: 'fxInputGain', kind: 'float', min: 0, max: 2 },
+  { key: 'fxInputHpf', kind: 'float', min: 20, max: 2000 },
+  { key: 'physicsMode', kind: 'bool', min: 0, max: 1 }
 ];
 
 function toBase64Url(bytes: Uint8Array): string {

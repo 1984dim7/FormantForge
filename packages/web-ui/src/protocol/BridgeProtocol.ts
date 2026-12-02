@@ -84,6 +84,12 @@ export interface SynthParamsJson {
   samplerAttack?: number;
   samplerRelease?: number;
   samplerLoop?: boolean;
+  strikeAngle?: number;
+  surfaceTexture?: number;
+  fxMix?: number;
+  fxInputGain?: number;
+  fxInputHpf?: number;
+  physicsMode?: boolean;
 }
 
 export interface FactoryPresetItem {
@@ -159,7 +165,13 @@ export const PARAM_ID_MAP: Record<keyof SynthParamsJson, number> = {
   samplerRoot: 18,
   samplerAttack: 19,
   samplerRelease: 20,
-  samplerLoop: 21
+  samplerLoop: 21,
+  strikeAngle: 22,
+  surfaceTexture: 23,
+  fxMix: 24,
+  fxInputGain: 25,
+  fxInputHpf: 26,
+  physicsMode: 27
 };
 
 export interface CaptureResult {
@@ -171,7 +183,7 @@ export interface CaptureResult {
 
 export interface FormantBridge {
   readonly backendKind: 'browser-wasm' | 'native-host';
-  init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean }>;
+  init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean; pluginMode?: 'instrument' | 'fx' }>;
   unlockAudio(): Promise<boolean>;
   solveSpec(spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
   solveCustomMesh(bytes: Uint8Array, filename: string, spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
@@ -184,6 +196,8 @@ export interface FormantBridge {
   allNotesOff(): void;
   captureSweetSpot?(rootNote: number, velocity?: number): Promise<CaptureResult>;
   exportCapturedWav?(): Promise<{ blob: Blob; sampleRate: number; frames: number } | null>;
+  setFxMode?(enabled: boolean): Promise<void>;
+  setFxTestSource?(mode: 'off' | 'drums' | 'file', fileBuffer?: ArrayBuffer): Promise<boolean>;
   requestWindowSize?(width: number, height: number): void;
   onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void;
   onSolvedFromHost?(cb: (bundle: SolvedMeshBundle) => void): void;

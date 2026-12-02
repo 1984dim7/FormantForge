@@ -3,6 +3,8 @@ import '@fontsource/ibm-plex-sans/500.css';
 import '@fontsource/ibm-plex-sans/600.css';
 import '@fontsource/ibm-plex-sans/700.css';
 import '@fontsource/stix-two-text/500-italic.css';
+import '@fontsource/stix-two-text/600.css';
+import '@fontsource/stix-two-text/600-italic.css';
 
 import './styles/tokens.css';
 import './styles/app.css';
@@ -11,9 +13,11 @@ import { BrowserWasmBridge } from './audio/BrowserWasmBridge';
 import { hasNativeHostBridge, NativeHostBridge } from './audio/NativeHostBridge';
 import { startWebMidi } from './audio/MidiInput';
 import { PianoKeyboard } from './components/PianoKeyboard';
+import { AbxTestController } from './components/AbxTestModal';
 import { SpectrumAndModes, SpectrumViewMode } from './components/SpectrumAndModes';
 import { isTrialMode, TRIAL_ALLOWED_SLUGS } from './config/edition';
 import { getInitialLang, HELP_ITEMS, I18nKey, InstrumentCategory, Lang, saveLang, t, TIP_DICT } from './config/i18n';
+import { describeVerificationStatus } from './config/verificationStatus';
 import { computeStringPhysics, getAllowedExciters, STRING_MATERIALS } from './config/physicsRules';
 import { applyHostPlatform } from './config/platform';
 import { applyTheme, getInitialTheme, ThemeId, THEMES } from './config/themes';
@@ -33,7 +37,7 @@ import { decodeInstrumentHash, encodeInstrumentHash, hasInstrumentHash } from '.
 import { AcousticViewport3D } from './viewport/AcousticViewport3D';
 
 const BODY_TYPES = [
-  { value: 0, labelEn: 'Concert Grand Piano (3D Case + Soundboard + Lid)', labelJa: 'グランドピアノ (3D筐体・響板・大屋根)' },
+  { value: 0, labelEn: 'Grand Piano Soundboard (Spruce Shell + Static Rim/Lid)', labelJa: 'グランドピアノ響板 (スプルース響板 + 固定外枠・大屋根)' },
   { value: 7, labelEn: 'Acoustic Guitar (3-Body Top+Back+Cavity)', labelJa: 'アコースティックギター (表裏板+3D空洞)' },
   { value: 8, labelEn: 'Arched Violin / Cello (3-Body Belly+Cavity)', labelJa: 'アーチド・バイオリン/チェロ (表裏板+空洞)' },
   { value: 1, labelEn: 'Revolved Bell / Singing Bowl (Solid 3D)', labelJa: '回転体ベル / シンギングボウル (3D)' },
@@ -295,7 +299,7 @@ async function bootstrap(): Promise<void> {
               <line x1="7" y1="6.5" x2="21" y2="6.5" stroke="#2c3e5e" stroke-width="1"/>
               <line x1="7" y1="21.5" x2="21" y2="21.5" stroke="#2c3e5e" stroke-width="1"/>
             </svg>
-            <span class="ff-wordmark">FORMANT<span class="ff-wordmark-accent">FORGE</span></span>
+            <span class="ff-wordmark">Formant<span class="ff-wordmark-accent">Forge</span></span>
           </div>
 
           <div class="ff-mode-switch" role="tablist" aria-label="Workspace mode">
@@ -337,6 +341,7 @@ async function bootstrap(): Promise<void> {
         <div class="ff-hud-overlay" id="hud-overlay">
           <div class="ff-hud-title" id="hud-preset-name">Grand Spruce Piano Soundboard</div>
           <div class="ff-hud-mono" id="hud-stats"><span class="ff-math">f<sub>0</sub></span>: -- Hz</div>
+          <button class="ff-hud-verify-link" id="hud-verify-btn" type="button"></button>
         </div>
 
         <div class="ff-hud-actions">
@@ -442,6 +447,7 @@ async function bootstrap(): Promise<void> {
   const hudOverlay = document.getElementById('hud-overlay')!;
   const hudName = document.getElementById('hud-preset-name')!;
   const hudStats = document.getElementById('hud-stats')!;
+  const hudVerifyBtn = document.getElementById('hud-verify-btn') as HTMLButtonElement;
   const footerModes = document.getElementById('footer-modes')!;
   const peakLabel = document.getElementById('peak-db-label')!;
   const audioBtn = document.getElementById('audio-unlock-btn')!;
@@ -477,6 +483,7 @@ async function bootstrap(): Promise<void> {
 
   viewport.setShowMics(showVirtualMics);
   hudStats.hidden = !showTelemetryHud;
+  hudVerifyBtn.hidden = !showTelemetryHud;
 
   if (trialMode) {
     trialBadgeBtn.hidden = false;
@@ -504,8 +511,12 @@ async function bootstrap(): Promise<void> {
   showcaseBtn.addEventListener('click', () => setShowcaseMode(true));
   showcaseExitBtn.addEventListener('click', () => setShowcaseMode(false));
 
-  let activeModalKind: 'settings' | 'help' | 'save' | 'trial' | null = null;
+  const abxController = new AbxTestController();
+  let activeModalKind: 'settings' | 'help' | 'save' | 'trial' | 'verify' | null = null;
   const closeModal = () => {
+    if (activeModalKind === 'verify') {
+      abxController.stopAudio();
+    }
     activeModalKind = null;
     modalBackdrop.hidden = true;
     modalBody.innerHTML = '';
@@ -677,7 +688,7 @@ async function bootstrap(): Promise<void> {
     (ev) => {
       if (!isCompact() || (!leftOpen() && !rightOpen())) return;
       const target = ev.target as HTMLElement;
-      if (target.closest('.ff-edge-tab, .ff-hud-actions')) return;
+      if (target.closest('.ff-edge-tab, .ff-hud-actions, .ff-hud-verify-link')) return;
       ev.preventDefault();
       ev.stopPropagation();
       closeSheets();
@@ -787,6 +798,14 @@ async function bootstrap(): Promise<void> {
     peakLabel.textContent = `${t('peakLabel', lang)}: ${lastPeakDbText}`;
   });
 
+  const syncVerificationHud = () => {
+    if (!activeSpec) return;
+    const vs = describeVerificationStatus(activeSpec, customMeshCache !== null, lang);
+    hudVerifyBtn.textContent = vs.hudLine;
+    hudVerifyBtn.title = `${vs.scopeNote} — ${t('verifyTooltip', lang)}`;
+    hudVerifyBtn.hidden = !showTelemetryHud;
+  };
+
   let hudFlashTimer: number | null = null;
   const applySolvedBundle = (bundle: SolvedMeshBundle, label: string) => {
     solveBanner.classList.remove('visible');
@@ -809,6 +828,7 @@ async function bootstrap(): Promise<void> {
     const helm = bundle.helmholtzFreqHz > 1 ? ` · Air ${bundle.helmholtzFreqHz.toFixed(0)} Hz` : '';
     hudName.textContent = label;
     hudStats.innerHTML = `<span class="ff-math">f<sub>0</sub></span>: ${f0} Hz · FEM ${bundle.femModeCount} + Tail ${bundle.tailModeCount}${helm}`;
+    syncVerificationHud();
     footerModes.textContent = `${bundle.modeFreqs.length} modes`;
     hudOverlay.classList.add('fem-flash');
     if (hudFlashTimer !== null) window.clearTimeout(hudFlashTimer);
@@ -897,6 +917,7 @@ async function bootstrap(): Promise<void> {
   // Initialize bridge and build sidebars
   const initData = await bridge.init();
   presets = initData.presets;
+  const isFxPlugin = initData.pluginMode === 'fx';
   if (initData.audioReady) setAudioUnlockedState(true);
 
   activeSpec = { ...presets[0].spec };
@@ -1014,7 +1035,6 @@ async function bootstrap(): Promise<void> {
       bridge.applyAllParams(activeSynth);
     }
     selectedInstrumentKey = '';
-    viewport.setInstrumentAssetKey(null, v);
     syncAllControls();
     const found = BODY_TYPES.find((b) => b.value === v);
     triggerFemSolve(found ? (lang === 'ja' ? found.labelJa : found.labelEn) : undefined);
@@ -1424,7 +1444,8 @@ async function bootstrap(): Promise<void> {
       activeSynth.hammerHardness,
       bowAngleDeg,
       activeSynth.strikeU,
-      activeSynth.strikeV
+      activeSynth.strikeV,
+      activeSynth.strikeAngle ?? 12
     );
   };
 
@@ -1477,6 +1498,11 @@ async function bootstrap(): Promise<void> {
   });
   secExc.body.appendChild(excRow);
 
+  const physicsModeToggle = makeToggle(t('lblPhysicsMode', lang), Boolean(activeSynth.physicsMode), (b) => {
+    activeSynth.physicsMode = b;
+    bridge.setParam('physicsMode', b);
+  });
+  physicsModeToggle.el.title = TIP_DICT[lang].physicsMode;
   const pitchToggle = makeToggle(t('lblPitchTrack', lang), activeSynth.pitchTracked, (b) => {
     activeSynth.pitchTracked = b;
     bridge.setParam('pitchTracked', b);
@@ -1499,7 +1525,41 @@ async function bootstrap(): Promise<void> {
     activeSynth.brightness = v;
     bridge.setParam('brightness', v);
   });
-  secExc.body.append(pitchToggle.el, hardnessCtl.el, bowAngleCtl.el, dampingCtl.el, brightCtl.el);
+  const strikeAngleCtl = createSliderField(
+    t('lblStrikeAngle', lang),
+    0,
+    85,
+    1,
+    activeSynth.strikeAngle ?? 12,
+    (v) => `${Math.round(v)}°`,
+    (v) => {
+      activeSynth.strikeAngle = v;
+      bridge.setParam('strikeAngle', v);
+      syncExciterVisual();
+    }
+  );
+  const surfaceTextureCtl = createSliderField(
+    t('lblSurfaceTexture', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.surfaceTexture ?? 0.45,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.surfaceTexture = v;
+      bridge.setParam('surfaceTexture', v);
+    }
+  );
+  secExc.body.append(
+    physicsModeToggle.el,
+    pitchToggle.el,
+    hardnessCtl.el,
+    bowAngleCtl.el,
+    strikeAngleCtl.el,
+    surfaceTextureCtl.el,
+    dampingCtl.el,
+    brightCtl.el
+  );
 
   const secStr = makeAccordionSection(rightDrawer, t('secCoupling', lang));
 
@@ -1560,6 +1620,137 @@ async function bootstrap(): Promise<void> {
   });
   secRad.body.append(nonlinCtl.el, stereoWidthCtl.el, roomSel.field, roomMixCtl.el, roomSizeCtl.el, micDistCtl.el, micAngCtl.el, rollCtl.el, gainCtl.el);
 
+  // Corpus-style 3D Physical Resonator FX section
+  const secFx = makeAccordionSection(rightDrawer, t('secResonatorFx', lang), !isFxPlugin);
+  let fxActive = isFxPlugin;
+  let fxSrcMode: 'off' | 'drums' | 'file' = 'off';
+
+  const fxPluginNoteEl = document.createElement('div');
+  fxPluginNoteEl.className = 'ff-spatial-hint';
+  fxPluginNoteEl.textContent = t('fxPluginNote', lang);
+  fxPluginNoteEl.hidden = !isFxPlugin;
+
+  const fxEnableToggle = makeToggle(t('lblFxEnable', lang), fxActive, (b) => {
+    fxActive = b;
+    void bridge.setFxMode?.(b);
+    syncFxControls();
+  });
+  fxEnableToggle.el.hidden = isFxPlugin;
+
+  const fxMixCtl = createSliderField(
+    t('lblFxMix', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.fxMix ?? 0.65,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.fxMix = v;
+      bridge.setParam('fxMix', v);
+    }
+  );
+  const fxDriveCtl = createSliderField(
+    t('lblFxDrive', lang),
+    0,
+    2,
+    0.01,
+    activeSynth.fxInputGain ?? 1.0,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.fxInputGain = v;
+      bridge.setParam('fxInputGain', v);
+    }
+  );
+  const fxHpfCtl = createSliderField(
+    t('lblFxHpf', lang),
+    20,
+    2000,
+    5,
+    activeSynth.fxInputHpf ?? 60,
+    (v) => `${Math.round(v)} Hz`,
+    (v) => {
+      activeSynth.fxInputHpf = v;
+      bridge.setParam('fxInputHpf', v);
+    }
+  );
+
+  const fxSourceWrap = document.createElement('div');
+  fxSourceWrap.className = 'ff-field';
+  fxSourceWrap.hidden = bridge.backendKind !== 'browser-wasm';
+  const fxSourceLbl = document.createElement('span');
+  fxSourceLbl.className = 'ff-field-label';
+  fxSourceLbl.textContent = t('lblFxSource', lang);
+  const fxSrcRow = document.createElement('div');
+  fxSrcRow.className = 'ff-segmented-wrap';
+  const fxFileInput = document.createElement('input');
+  fxFileInput.type = 'file';
+  fxFileInput.accept = 'audio/*';
+  fxFileInput.hidden = true;
+
+  const fxSrcOffBtn = document.createElement('button');
+  fxSrcOffBtn.type = 'button';
+  fxSrcOffBtn.className = 'ff-btn active';
+  fxSrcOffBtn.textContent = t('fxSrcOff', lang);
+
+  const fxSrcDrumsBtn = document.createElement('button');
+  fxSrcDrumsBtn.type = 'button';
+  fxSrcDrumsBtn.className = 'ff-btn';
+  fxSrcDrumsBtn.textContent = t('fxSrcDrums', lang);
+
+  const fxSrcFileBtn = document.createElement('button');
+  fxSrcFileBtn.type = 'button';
+  fxSrcFileBtn.className = 'ff-btn';
+  fxSrcFileBtn.textContent = t('fxSrcFile', lang);
+
+  const syncFxControls = () => {
+    fxEnableToggle.cb.checked = fxActive;
+    fxSrcOffBtn.classList.toggle('active', fxSrcMode === 'off');
+    fxSrcDrumsBtn.classList.toggle('active', fxSrcMode === 'drums');
+    fxSrcFileBtn.classList.toggle('active', fxSrcMode === 'file');
+    fxMixCtl.el.style.opacity = fxActive ? '1' : '0.55';
+    fxDriveCtl.el.style.opacity = fxActive ? '1' : '0.55';
+    fxHpfCtl.el.style.opacity = fxActive ? '1' : '0.55';
+  };
+
+  fxSrcOffBtn.addEventListener('click', () => {
+    fxSrcMode = 'off';
+    void bridge.setFxTestSource?.('off');
+    syncFxControls();
+  });
+  fxSrcDrumsBtn.addEventListener('click', async () => {
+    if (!fxActive) {
+      fxActive = true;
+      await bridge.setFxMode?.(true);
+    }
+    fxSrcMode = 'drums';
+    await bridge.setFxTestSource?.('drums');
+    setAudioUnlockedState(true);
+    syncFxControls();
+  });
+  fxSrcFileBtn.addEventListener('click', () => {
+    fxFileInput.click();
+  });
+  fxFileInput.addEventListener('change', async () => {
+    const file = fxFileInput.files?.[0];
+    if (!file) return;
+    if (!fxActive) {
+      fxActive = true;
+      await bridge.setFxMode?.(true);
+    }
+    const buf = await file.arrayBuffer();
+    const ok = await bridge.setFxTestSource?.('file', buf);
+    if (ok) {
+      fxSrcMode = 'file';
+      setAudioUnlockedState(true);
+    }
+    syncFxControls();
+  });
+
+  fxSrcRow.append(fxSrcOffBtn, fxSrcDrumsBtn, fxSrcFileBtn, fxFileInput);
+  fxSourceWrap.append(fxSourceLbl, fxSrcRow);
+  secFx.body.append(fxPluginNoteEl, fxEnableToggle.el, fxMixCtl.el, fxDriveCtl.el, fxHpfCtl.el, fxSourceWrap);
+  syncFxControls();
+
   const syncPresetDefaults = () => {
     lengthCtl.setDefault(activeSpec.lengthM);
     widthCtl.setDefault(activeSpec.widthM);
@@ -1584,6 +1775,8 @@ async function bootstrap(): Promise<void> {
     strGaugeCtl.setDefault(activeSpec.stringGaugeMm ?? 0.65);
     strTensionCtl.setDefault(activeSpec.stringTensionN ?? 75);
     hardnessCtl.setDefault(activeSynth.hammerHardness);
+    strikeAngleCtl.setDefault(activeSynth.strikeAngle ?? 12);
+    surfaceTextureCtl.setDefault(activeSynth.surfaceTexture ?? 0.45);
     dampingCtl.setDefault(activeSynth.dampingScale);
     brightCtl.setDefault(activeSynth.brightness);
     strMixCtl.setDefault(activeSynth.stringMix);
@@ -1595,6 +1788,9 @@ async function bootstrap(): Promise<void> {
     roomSizeCtl.setDefault(activeSynth.roomSize ?? 1.0);
     rollCtl.setDefault(activeSynth.rollRate ?? 0);
     gainCtl.setDefault(activeSynth.masterGain);
+    fxMixCtl.setDefault(activeSynth.fxMix ?? 0.65);
+    fxDriveCtl.setDefault(activeSynth.fxInputGain ?? 1.0);
+    fxHpfCtl.setDefault(activeSynth.fxInputHpf ?? 60);
   };
 
   const syncAllControls = () => {
@@ -1636,6 +1832,7 @@ async function bootstrap(): Promise<void> {
     viewport.setMicConfig(activeSpec.micDistanceRatio ?? 1.0, activeSpec.micAngleDeg ?? 35.0, activeSpec.micHeightRatio ?? 0.75);
 
     syncExciterAvailability();
+    physicsModeToggle.cb.checked = Boolean(activeSynth.physicsMode);
     pitchToggle.cb.checked = activeSynth.pitchTracked;
     samplerRootCtl.setValue(activeSynth.samplerRoot ?? 60);
     samplerAttackCtl.setValue(activeSynth.samplerAttack ?? 0.004);
@@ -1643,6 +1840,8 @@ async function bootstrap(): Promise<void> {
     samplerLoopToggle.cb.checked = Boolean(activeSynth.samplerLoop);
     syncPlayModeUi();
     hardnessCtl.setValue(activeSynth.hammerHardness);
+    strikeAngleCtl.setValue(activeSynth.strikeAngle ?? 12);
+    surfaceTextureCtl.setValue(activeSynth.surfaceTexture ?? 0.45);
     dampingCtl.setValue(activeSynth.dampingScale);
     brightCtl.setValue(activeSynth.brightness);
     strMixCtl.setValue(activeSynth.stringMix);
@@ -1656,6 +1855,9 @@ async function bootstrap(): Promise<void> {
     viewport.setRoomConfig(activeSynth.roomType ?? 2, activeSynth.roomSize ?? 1.0, activeSynth.roomMix ?? 0.28);
     rollCtl.setValue(activeSynth.rollRate ?? 0);
     gainCtl.setValue(activeSynth.masterGain);
+    fxMixCtl.setValue(activeSynth.fxMix ?? 0.65);
+    fxDriveCtl.setValue(activeSynth.fxInputGain ?? 1.0);
+    fxHpfCtl.setValue(activeSynth.fxInputHpf ?? 60);
   };
 
   if (bridge.onSolvedFromHost) {
@@ -1887,7 +2089,6 @@ async function bootstrap(): Promise<void> {
     if (!p) return;
     selectedInstrumentKey = p.slug;
     customMeshCache = null;
-    viewport.setInstrumentAssetKey(p.slug, p.spec.bodyType);
     activeSpec = { ...p.spec };
     activeSynth = { ...p.synth };
     lastCapture = null;
@@ -1931,7 +2132,6 @@ async function bootstrap(): Promise<void> {
     customMeshCache = null;
     if (parsed.spec) activeSpec = { ...activeSpec, ...parsed.spec };
     if (parsed.synth) activeSynth = { ...activeSynth, ...parsed.synth };
-    viewport.setInstrumentAssetKey(parsed.slug || selectedInstrumentKey || null, activeSpec.bodyType);
     syncAllControls();
     syncPresetDefaults();
     bridge.applyAllParams(activeSynth);
@@ -1993,7 +2193,6 @@ async function bootstrap(): Promise<void> {
     selectedInstrumentKey = restore.key;
     activeSpec = { ...restore.spec };
     activeSynth = { ...restore.synth };
-    viewport.setInstrumentAssetKey(restore.key || null, activeSpec.bodyType);
     syncAllControls();
     bridge.applyAllParams(activeSynth);
     triggerFemSolve(restore.name);
@@ -2112,7 +2311,6 @@ async function bootstrap(): Promise<void> {
     if (!file) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
     customMeshCache = { bytes, filename: file.name };
-    viewport.setInstrumentAssetKey('__custom__', -1);
     triggerFemSolve(file.name);
     closeModal();
     meshInput.value = '';
@@ -2250,6 +2448,23 @@ async function bootstrap(): Promise<void> {
     modalActions.hidden = false;
     modalBackdrop.hidden = false;
   };
+  const openVerifyModal = () => {
+    activeModalKind = 'verify';
+    modalTitle.textContent = t('verifyModalTitle', lang);
+    const summary = describeVerificationStatus(activeSpec, customMeshCache !== null, lang);
+    abxController.renderInto(modalBody, summary, lang);
+    modalActions.innerHTML = '';
+    const closeAction = document.createElement('button');
+    closeAction.type = 'button';
+    closeAction.className = 'ff-btn active';
+    closeAction.textContent = t('btnClose', lang);
+    closeAction.addEventListener('click', closeModal);
+    modalActions.appendChild(closeAction);
+    modalActions.hidden = false;
+    modalBackdrop.hidden = false;
+  };
+  hudVerifyBtn.addEventListener('click', openVerifyModal);
+
   helpBtn.addEventListener('click', openHelpModal);
 
   // Language switcher + Settings Modal
@@ -2290,6 +2505,7 @@ async function bootstrap(): Promise<void> {
     specTabModes.textContent = t('specTabModes', lang);
     specTabWave.textContent = t('specTabWave', lang);
     specTabBoth.textContent = t('specTabBoth', lang);
+    syncVerificationHud();
 
     // Left drawer labels
     secStruct.setTitle(t('secStructure', lang));
@@ -2339,9 +2555,13 @@ async function bootstrap(): Promise<void> {
     updateSamplerStatus();
     excButtons.forEach((b, i) => (b.textContent = t(excKeys[i], lang)));
     syncExciterAvailability();
+    physicsModeToggle.setLabel(t('lblPhysicsMode', lang));
+    physicsModeToggle.el.title = TIP_DICT[lang].physicsMode;
     pitchToggle.setLabel(t('lblPitchTrack', lang));
     updateExciterLabels();
     bowAngleCtl.setLabel(t('lblBowAngle', lang));
+    strikeAngleCtl.setLabel(t('lblStrikeAngle', lang));
+    surfaceTextureCtl.setLabel(t('lblSurfaceTexture', lang));
     dampingCtl.setLabel(t('lblDamping', lang));
     dampingCtl.setTooltip(TIP_DICT[lang].damping);
     brightCtl.setLabel(t('lblBrightness', lang));
@@ -2350,6 +2570,16 @@ async function bootstrap(): Promise<void> {
     inhumCtl.setTooltip(TIP_DICT[lang].inharmonicity);
     detuneCtl.setLabel(t('lblDetune', lang));
     secRad.setTitle(t('secOutput', lang));
+    secFx.setTitle(t('secResonatorFx', lang));
+    fxPluginNoteEl.textContent = t('fxPluginNote', lang);
+    fxEnableToggle.setLabel(t('lblFxEnable', lang));
+    fxMixCtl.setLabel(t('lblFxMix', lang));
+    fxDriveCtl.setLabel(t('lblFxDrive', lang));
+    fxHpfCtl.setLabel(t('lblFxHpf', lang));
+    fxSourceLbl.textContent = t('lblFxSource', lang);
+    fxSrcOffBtn.textContent = t('fxSrcOff', lang);
+    fxSrcDrumsBtn.textContent = t('fxSrcDrums', lang);
+    fxSrcFileBtn.textContent = t('fxSrcFile', lang);
     nonlinCtl.setLabel(t('lblShimmer', lang));
     nonlinCtl.setTooltip(TIP_DICT[lang].shimmer);
     stereoWidthCtl.setLabel(t('lblStereoWidth', lang));
@@ -2427,6 +2657,7 @@ async function bootstrap(): Promise<void> {
     const teleToggle = makeToggle(t('lblShowTelemetry', lang), showTelemetryHud, (b) => {
       showTelemetryHud = b;
       hudStats.hidden = !b;
+      hudVerifyBtn.hidden = !b;
       try { localStorage.setItem('ff-show-telemetry', b ? '1' : '0'); } catch { /* ignore */ }
     });
     const micToggle = makeToggle(t('lblShowMics', lang), showVirtualMics, (b) => {
@@ -2473,7 +2704,6 @@ async function bootstrap(): Promise<void> {
       if (!resp.ok) return;
       const bytes = new Uint8Array(await resp.arrayBuffer());
       customMeshCache = { bytes, filename: 'bronze_bell.obj' };
-      viewport.setInstrumentAssetKey('__custom__', -1);
       activeSpec.materialId = 1;
       activeSpec.youngsModulusGPa = 105.0;
       activeSpec.densityKgM3 = 8600;
@@ -2604,7 +2834,6 @@ async function bootstrap(): Promise<void> {
     customMeshCache = null;
     activeSpec = shared.spec;
     activeSynth = shared.synth;
-    viewport.setInstrumentAssetKey(null, activeSpec.bodyType);
     syncAllControls();
     syncPresetDefaults();
     bridge.applyAllParams(activeSynth);

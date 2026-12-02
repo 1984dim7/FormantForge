@@ -59,9 +59,11 @@ export const DICT = {
     abBtn: 'A/B',
     mutateBtn: 'Mutate',
     enableAudio: 'Enable Audio',
-    trialBadge: 'TRIAL',
+    trialBadge: 'Trial',
     helpTooltip: 'Controls & Help',
     settingsTooltip: 'Settings & Tools',
+    verifyTooltip: 'Physical validation status & blind ABX listening test',
+    verifyModalTitle: 'Physical Validation & Blind ABX',
     showcaseTooltip: 'Showcase / Clean Stage Mode',
     exitShowcase: 'Exit Showcase (Esc)',
     prevInst: 'Previous Instrument',
@@ -131,6 +133,7 @@ export const DICT = {
     excBow: 'Bow',
     excAirJet: 'Air Jet',
     excReed: 'Reed',
+    lblPhysicsMode: 'Physics Mode (Uncolored)',
     lblPitchTrack: 'Pitch-Track MIDI Notes',
     lblHardnessHammer: 'Hammer Hardness',
     lblHardnessPluck: 'Pick / Nail Sharpness',
@@ -139,6 +142,8 @@ export const DICT = {
     lblHardnessReed: 'Reed Stiffness',
     lblDamping: 'Body Damping',
     lblBrightness: 'Spectral Brightness',
+    lblStrikeAngle: 'Strike Angle (Normal -> Graze)',
+    lblSurfaceTexture: 'Surface Roughness & Scrape',
     secCoupling: '1D Waveguide Coupling',
     lblStrCoupling: 'String -> Body Coupling',
     lblBoreCoupling: 'Bore -> 3D Wall Coupling',
@@ -152,6 +157,16 @@ export const DICT = {
     lblRollRate: 'Mallet Roll / Bounce',
     lblMaster: 'Master Output',
     rollSingle: 'Single',
+    secResonatorFx: '3D Resonator FX (Corpus)',
+    lblFxEnable: 'External Audio Resonator FX',
+    lblFxMix: 'Resonator Dry / Wet',
+    lblFxDrive: 'Input Drive',
+    lblFxHpf: 'Input High-Pass (HPF)',
+    lblFxSource: 'Test Exciter Audio',
+    fxSrcOff: 'Off',
+    fxSrcDrums: 'Drum Loop',
+    fxSrcFile: 'Load Audio…',
+    fxPluginNote: 'Incoming DAW track audio excites this 3D FEM body in real time. Send MIDI to retune pitch.',
 
     // Bottom dock & footer
     modalFreqs: 'Modal Eigenfrequencies',
@@ -236,6 +251,8 @@ export const DICT = {
     trialBadge: '体験版',
     helpTooltip: '操作ヘルプ',
     settingsTooltip: '設定・ツール',
+    verifyTooltip: '物理検証の到達段と目隠し聴き比べ（ABX）を開く',
+    verifyModalTitle: '物理検証の現在地・目隠し聴き比べ（ABX）',
     showcaseTooltip: 'ショーケース / 録画モード',
     exitShowcase: 'ショーケース終了 (Esc)',
     prevInst: '前の楽器',
@@ -305,6 +322,7 @@ export const DICT = {
     excBow: '擦弦',
     excAirJet: 'エアジェット',
     excReed: 'リード',
+    lblPhysicsMode: '物理モード（味付けなし）',
     lblPitchTrack: 'MIDIピッチ追従',
     lblHardnessHammer: 'ハンマー硬度',
     lblHardnessPluck: 'ピック / 爪の鋭さ',
@@ -313,6 +331,8 @@ export const DICT = {
     lblHardnessReed: 'リード硬度',
     lblDamping: 'ボディ減衰',
     lblBrightness: '高域ブライトネス',
+    lblStrikeAngle: '打撃角度（垂直 ↔ 擦り）',
+    lblSurfaceTexture: '表面の質感・摩擦',
     secCoupling: '1D 導波管・弦連成',
     lblStrCoupling: '弦 → ボディ連成量',
     lblBoreCoupling: '管体 → 3D壁面共鳴',
@@ -326,6 +346,16 @@ export const DICT = {
     lblRollRate: 'ロール / バウンス連打',
     lblMaster: 'マスター出力',
     rollSingle: '単発',
+    secResonatorFx: '3D レゾネーター FX (Corpus型)',
+    lblFxEnable: '外部オーディオ Resonator FX',
+    lblFxMix: '共鳴ミックス (Dry / Wet)',
+    lblFxDrive: '入力ドライブ',
+    lblFxHpf: '入力ハイパス (HPF)',
+    lblFxSource: 'テスト入力音源',
+    fxSrcOff: '停止',
+    fxSrcDrums: 'ドラムループ',
+    fxSrcFile: '音声読込…',
+    fxPluginNote: 'DAWトラックの入力音声で3D FEMボディをリアルタイム共振させます。MIDI入力で共鳴音程を演奏できます。',
 
     // Bottom dock & footer
     modalFreqs: '固有モード周波数分布',
@@ -388,7 +418,8 @@ export const TIP_DICT = {
     loss: 'Higher α dampens body ring faster (short woody thud vs. long metallic sustain).',
     inharmonicity: 'Adds stiff-string dispersion, stretching upper partials sharper like real piano bass strings.',
     shimmer: 'Modulates modal pitches dynamically under strong hits for bronze/gong crash character.',
-    damping: 'Master decay multiplier across both body modes and coupled waveguide.'
+    damping: 'Master decay multiplier across both body modes and coupled waveguide.',
+    physicsMode: 'Bypass performance tilts, detuning, room, limiter, statistical tail, and surface scrape so FEM modal physics renders directly.'
   },
   ja: {
     youngs: '上げると素材が硬くなり、固有ピッチが上昇し高域のアタック倍音が際立ちます。',
@@ -398,7 +429,8 @@ export const TIP_DICT = {
     loss: '上げると素材の内部摩擦が増え、余韻が短くドライな木質トーンになります。',
     inharmonicity: '弦の曲げ剛性により高次倍音をわずかにシャープさせ、ピアノや金属弦のリアルな太さを出します。',
     shimmer: '強く叩いた時だけピッチや倍音が揺らぎ、銅鑼やシンバルのような非線形な広がりを生みます。',
-    damping: 'ボディ共鳴と導波管全体の残響長さをまとめて調整します。'
+    damping: 'ボディ共鳴と導波管全体の残響長さをまとめて調整します。',
+    physicsMode: '演奏用の傾き・うなり・部屋・リミッタ・高域テイル・表面擦過音を外し、質量正規化したFEM物理応答をそのまま出力します。'
   }
 } as const;
 

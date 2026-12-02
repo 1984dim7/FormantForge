@@ -38,7 +38,7 @@ export class NativeHostBridge implements FormantBridge {
 
   private telemetryCb: ((frame: VisualTelemetryFrame) => void) | null = null;
   private solvedCb: ((bundle: SolvedMeshBundle) => void) | null = null;
-  private pendingInitResolve: ((res: { presets: FactoryPresetItem[]; audioReady: boolean }) => void) | null = null;
+  private pendingInitResolve: ((res: { presets: FactoryPresetItem[]; audioReady: boolean; pluginMode?: 'instrument' | 'fx' }) => void) | null = null;
   private pendingSolveResolve: ((bundle: SolvedMeshBundle) => void) | null = null;
   private pendingCaptureResolve: ((res: CaptureResult) => void) | null = null;
   private pendingWavResolve: ((res: { blob: Blob; sampleRate: number; frames: number } | null) => void) | null = null;
@@ -60,10 +60,14 @@ export class NativeHostBridge implements FormantBridge {
     }
   }
 
-  async init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean }> {
+  async init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean; pluginMode?: 'instrument' | 'fx' }> {
     window.__formantReceiveNative = (msg) => {
       if (msg.type === 'init-response' && this.pendingInitResolve) {
-        this.pendingInitResolve({ presets: msg.payload.presets, audioReady: true });
+        this.pendingInitResolve({
+          presets: msg.payload.presets,
+          audioReady: true,
+          pluginMode: msg.payload.pluginMode === 'fx' ? 'fx' : 'instrument'
+        });
         this.pendingInitResolve = null;
       } else if (msg.type === 'solved-mesh') {
         const bundle = this.hydrateBundle(msg.payload);

@@ -21,6 +21,9 @@ export class BrowserWasmBridge implements FormantBridge {
   private audioCtx: AudioContext | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private workletReady = false;
+  private fxModeEnabled = false;
+  private fxSourceNode: AudioBufferSourceNode | null = null;
+  private fxCustomBuffer: AudioBuffer | null = null;
   private pendingBank: SolvedMeshBundle | null = null;
   private pendingParams: SynthParamsJson | null = null;
   private recorder: WavRecorder | null = null;
@@ -47,10 +50,10 @@ export class BrowserWasmBridge implements FormantBridge {
     });
   }
 
-  async init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean }> {
+  async init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean; pluginMode?: 'instrument' | 'fx' }> {
     const wasmBaseUrl = new URL('./wasm/', window.location.href).href;
     const presets = await this.callWorker<FactoryPresetItem[]>('get-presets', { wasmBaseUrl });
-    return { presets, audioReady: false };
+    return { presets, audioReady: false, pluginMode: 'instrument' };
   }
 
   async unlockAudio(): Promise<boolean> {
@@ -61,8 +64,9 @@ export class BrowserWasmBridge implements FormantBridge {
       await this.audioCtx.audioWorklet.addModule(workletUrl);
 
       this.workletNode = new AudioWorkletNode(this.audioCtx, 'formant-worklet-processor', {
-        numberOfInputs: 0,
+        numberOfInputs: 1,
         numberOfOutputs: 1,
+        channelCount: 2,
         outputChannelCount: [2]
       });
 
@@ -72,6 +76,7 @@ export class BrowserWasmBridge implements FormantBridge {
           this.workletReady = true;
           if (this.pendingBank) this.uploadBankToWorklet(this.pendingBank);
           if (this.pendingParams) this.applyAllParams(this.pendingParams);
+          this.workletNode?.port.postMessage({ type: 'set-fx-mode', enabled: this.fxModeEnabled });
         } else if (msg.type === 'telemetry' && this.telemetryCb) {
           this.telemetryCb({
             modeEnergy: msg.modeEnergy,
@@ -243,5 +248,126 @@ export class BrowserWasmBridge implements FormantBridge {
 
   onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void {
     this.telemetryCb = cb;
+  }
+
+  private stopFxSource(): void {
+    if (this.fxSourceNode) {
+      try {
+        this.fxSourceNode.stop();
+        this.fxSourceNode.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.fxSourceNode = null;
+    }
+  }
+
+  private buildProceduralDrumLoop(ctx: AudioContext): AudioBuffer {
+    const sr = ctx.sampleRate;
+    const barSec = 2.0; // 120 BPM 1-bar stereo drum loop (8th-note grid)
+    const len = Math.floor(sr * barSec);
+    const buf = ctx.createBuffer(2, len, sr);
+    const chL = buf.getChannelData(0);
+    const chR = buf.getChannelData(1);
+
+    const addKick = (tSec: number, amp: number) => {
+      const start = Math.floor(tSec * sr);
+      const dur = Math.floor(0.22 * sr);
+      let phase = 0;
+      for (let i = 0; i < dur && start + i < len; i++) {
+        const t = i / sr;
+        const freq = 46 + 115 * Math.exp(-t * 36);
+        phase += (2 * Math.PI * freq) / sr;
+        const env = Math.exp(-t * 14) * Math.min(1, t * 400);
+        const s = (Math.sin(phase) + 0.25 * Math.sin(phase * 2)) * env * amp;
+        chL[start + i] += s;
+        chR[start + i] += s;
+      }
+    };
+
+    const addSnare = (tSec: number, amp: number) => {
+      const start = Math.floor(tSec * sr);
+      const dur = Math.floor(0.18 * sr);
+      let rng = 0x51A7E123;
+      for (let i = 0; i < dur && start + i < len; i++) {
+        const t = i / sr;
+        rng ^= rng << 13;
+        rng ^= rng >>> 17;
+        rng ^= rng << 5;
+        const noise = ((rng & 0xffff) / 32768 - 1) * Math.exp(-t * 20);
+        const tone = Math.sin(2 * Math.PI * 195 * t) * Math.exp(-t * 28);
+        const s = (noise * 0.7 + tone * 0.45) * amp;
+        chL[start + i] += s * 0.96;
+        chR[start + i] += s * 1.04;
+      }
+    };
+
+    const addHat = (tSec: number, amp: number, pan: number, decayRate: number) => {
+      const start = Math.floor(tSec * sr);
+      const dur = Math.floor(0.11 * sr);
+      let rng = 0x7A7C0DE5;
+      let prev = 0;
+      for (let i = 0; i < dur && start + i < len; i++) {
+        const t = i / sr;
+        rng ^= rng << 13;
+        rng ^= rng >>> 17;
+        rng ^= rng << 5;
+        const w = (rng & 0xffff) / 32768 - 1;
+        const hp = w - prev;
+        prev = w;
+        const s = hp * Math.exp(-t * decayRate) * amp;
+        chL[start + i] += s * (1 - Math.max(0, pan));
+        chR[start + i] += s * (1 + Math.min(0, pan));
+      }
+    };
+
+    addKick(0.0, 0.78);
+    addKick(0.75, 0.62);
+    addKick(1.0, 0.76);
+    addKick(1.625, 0.56);
+    addSnare(0.5, 0.72);
+    addSnare(1.5, 0.75);
+    for (let step = 0; step < 8; step++) {
+      addHat(step * 0.25, step % 2 === 0 ? 0.34 : 0.24, (step % 2 === 0 ? -0.25 : 0.25), step === 7 ? 16 : 48);
+    }
+    return buf;
+  }
+
+  async setFxMode(enabled: boolean): Promise<void> {
+    this.fxModeEnabled = enabled;
+    if (enabled) {
+      await this.ensureWorkletReady();
+    } else {
+      this.stopFxSource();
+    }
+    if (this.workletNode && this.workletReady) {
+      this.workletNode.port.postMessage({ type: 'set-fx-mode', enabled });
+    }
+  }
+
+  async setFxTestSource(mode: 'off' | 'drums' | 'file', fileBuffer?: ArrayBuffer): Promise<boolean> {
+    const ready = await this.ensureWorkletReady();
+    if (!ready || !this.audioCtx || !this.workletNode) return false;
+    this.stopFxSource();
+    if (mode === 'off') return true;
+
+    let buf: AudioBuffer | null = null;
+    if (mode === 'drums') {
+      buf = this.buildProceduralDrumLoop(this.audioCtx);
+    } else if (mode === 'file') {
+      if (fileBuffer) {
+        this.fxCustomBuffer = await this.audioCtx.decodeAudioData(fileBuffer.slice(0));
+      }
+      buf = this.fxCustomBuffer;
+    }
+    if (!buf) return false;
+
+    const src = this.audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.connect(this.workletNode);
+    src.start();
+    this.fxSourceNode = src;
+    return true;
   }
 }

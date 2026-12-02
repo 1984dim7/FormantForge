@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { SolvedMeshBundle, VisualTelemetryFrame } from '../protocol/BridgeProtocol';
-import { VisualModelManager } from './VisualModelManager';
 import {
   OUTLINE_COUNT,
   applyClayDrag,
@@ -306,6 +305,7 @@ export class AcousticViewport3D {
   private exciterType = 0;
   private exciterHardness = 0.6;
   private bowAngleDeg = 0;
+  private strikeAngleDeg = 12;
   private strikeU = 0.46;
   private strikeV = 0.48;
   private strikeTargetPos = new THREE.Vector3(0, 0.01, 0);
@@ -313,7 +313,6 @@ export class AcousticViewport3D {
   private bowStrokePhase = 0;
   private stringBaseColor = new THREE.Color(0x5beaff);
   private xrayMode = false;
-  private visualModels = new VisualModelManager();
 
   private currentBundle: SolvedMeshBundle | null = null;
   private vertexToTriMap: Uint32Array | null = null;
@@ -572,15 +571,6 @@ export class AcousticViewport3D {
     this.micRightMarker.visible = visible;
   }
 
-  setInstrumentAssetKey(slug: string | null, bodyType: number): void {
-    const femBounds = this.bodyMesh?.geometry.boundingBox ?? null;
-    void this.visualModels
-      .setActiveAsset(this.instrumentGroup, slug, bodyType, femBounds, this.xrayMode)
-      .then(() => {
-        this.syncDualMeshVisibility();
-      });
-  }
-
   onWorkshopOutlineChange(cb: (radii: number[], committed: boolean) => void): void {
     this.onOutlineChangeCallback = cb;
   }
@@ -606,10 +596,8 @@ export class AcousticViewport3D {
       this.springTween = null;
       this.savedOrbit = null;
       this.renderer.domElement.style.cursor = 'default';
-    } else if (this.visualModels.hasActiveModel()) {
-      this.visualModels.clearActive(this.instrumentGroup);
     }
-    this.syncDualMeshVisibility();
+    this.syncBodyVisibility();
   }
 
   setWorkshopTool(tool: 'clay' | 'pen', sigma: number): void {
@@ -687,25 +675,16 @@ export class AcousticViewport3D {
     this.animateCameraTo(0.42, 0.56, defaultR, 240);
   }
 
-  private syncDualMeshVisibility(): void {
-    const hasGlb = !this.workshopMode && this.visualModels.hasActiveModel();
-    if (hasGlb) {
-      this.visualModels.applyXRay(this.xrayMode);
-      if (this.bodyMesh) this.bodyMesh.visible = this.xrayMode;
-      this.bodyMaterial.wireframe = this.xrayMode;
-      if (this.ribLines) this.ribLines.visible = this.xrayMode;
-      if (this.stringLines) this.stringLines.visible = this.xrayMode;
-    } else {
-      if (this.bodyMesh) this.bodyMesh.visible = true;
-      this.bodyMaterial.wireframe = this.xrayMode;
-      if (this.ribLines) this.ribLines.visible = true;
-      if (this.stringLines) this.stringLines.visible = true;
-    }
+  private syncBodyVisibility(): void {
+    if (this.bodyMesh) this.bodyMesh.visible = true;
+    this.bodyMaterial.wireframe = this.xrayMode;
+    if (this.ribLines) this.ribLines.visible = true;
+    if (this.stringLines) this.stringLines.visible = true;
   }
 
   setXRayMode(enabled: boolean): void {
     this.xrayMode = enabled;
-    this.syncDualMeshVisibility();
+    this.syncBodyVisibility();
   }
 
   setRoomConfig(roomType: number, roomSize: number, roomMix: number): void {
@@ -751,10 +730,18 @@ export class AcousticViewport3D {
     this.stringBaseColor.setHex(palette[materialId] ?? 0x92ecff);
   }
 
-  setExciterVisual(excitation: number, hardness: number, bowAngleDeg: number, strikeU: number, strikeV: number): void {
+  setExciterVisual(
+    excitation: number,
+    hardness: number,
+    bowAngleDeg: number,
+    strikeU: number,
+    strikeV: number,
+    strikeAngleDeg = 12
+  ): void {
     this.exciterType = excitation;
     this.exciterHardness = Math.max(0, Math.min(1, hardness));
     this.bowAngleDeg = Math.max(-65, Math.min(65, bowAngleDeg));
+    this.strikeAngleDeg = Math.max(0, Math.min(85, strikeAngleDeg));
     this.strikeU = Math.max(0.05, Math.min(0.95, strikeU));
     this.strikeV = Math.max(0.05, Math.min(0.95, strikeV));
     this.updateStrikeTargetPosition();
@@ -1003,8 +990,7 @@ export class AcousticViewport3D {
     if (bundle.stringMaterial != null) {
       this.setStringAppearance(bundle.stringMaterial, bundle.stringGaugeMm ?? 0.65);
     }
-    this.visualModels.fitToFemBounds(geo.boundingBox);
-    this.syncDualMeshVisibility();
+    this.syncBodyVisibility();
     this.updateStrikeTargetPosition();
     this.syncExciterVisibility();
     this.refreshInspectAttribute();
@@ -1190,8 +1176,9 @@ export class AcousticViewport3D {
         return;
       }
 
-      if (hit && hit.faceIndex != null && this.currentBundle && this.vertexToTriMap && (ev.button === 0 || ev.pointerType !== 'mouse')) {
-        const vId = this.vertexToTriMap[hit.faceIndex * 3];
+      if (hit && hit.faceIndex != null &&
+          this.currentBundle && this.vertexToTriMap && (ev.button === 0 || ev.pointerType !== 'mouse')) {
+        const vId = this.vertexToTriMap[hit.faceIndex! * 3];
         const u = hit.uv ? hit.uv.x : 0.5;
         const v = hit.uv ? hit.uv.y : 0.5;
         const vel = ev.pressure > 0 && ev.pressure !== 0.5 ? Math.max(0.25, Math.min(1.0, 0.25 + 0.75 * ev.pressure)) : 0.88;
@@ -1407,7 +1394,6 @@ export class AcousticViewport3D {
     this.bodyMaterial.uniforms.uStrikeFlash.value = this.strikeFlash;
     this.bodyMaterial.uniforms.uActiveGlow.value = this.activeGlow;
     this.bodyMaterial.uniforms.uScanProgress.value = this.scanProgress;
-    this.visualModels.applyAcousticEnergy(this.activeGlow, this.strikeFlash);
 
     if (this.stringLines) {
       const glow = Math.min(1, this.activeGlow * 0.9);
@@ -1418,17 +1404,18 @@ export class AcousticViewport3D {
 
     // Animate 3D Exciter rig (Hammer / Pluck Pick / Adjustable-Angle Bow / AirJet Streamlines)
     this.strikeAnimPhase = Math.max(0, this.strikeAnimPhase - dt * 4.5);
+    const strikeTiltRad = THREE.MathUtils.degToRad(this.strikeAngleDeg);
     if (this.hammerPivot.visible) {
       const impact = Math.sin(this.strikeAnimPhase * Math.PI);
       const restLift = 0.055;
       const yLift = restLift * (1.0 - impact) + 0.012;
       this.hammerPivot.position.set(this.strikeTargetPos.x, this.strikeTargetPos.y + yLift, this.strikeTargetPos.z);
-      this.hammerPivot.rotation.z = -0.32 * (1.0 - impact);
+      this.hammerPivot.rotation.set(strikeTiltRad * 0.65, 0, -0.32 * (1.0 - impact));
     }
     if (this.pluckPickGroup.visible) {
       const sweep = Math.sin(this.strikeAnimPhase * Math.PI) * 0.032;
       this.pluckPickGroup.position.set(this.strikeTargetPos.x, this.strikeTargetPos.y + 0.022, this.strikeTargetPos.z + sweep - 0.01);
-      this.pluckPickGroup.rotation.x = 0.35 * sweep * 12;
+      this.pluckPickGroup.rotation.set(0.35 * sweep * 12 + strikeTiltRad * 0.45, 0, 0);
     }
     if (this.bowGroup.visible) {
       const rad = (this.bowAngleDeg * Math.PI) / 180;

@@ -20,8 +20,8 @@
   --text-secondary: #92a6c4;
   --text-muted: #5a6f8c;
 
-  --font-display: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  --font-mono: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-display: "STIX Two Text", "STIX Two Math", "New York", "Times New Roman", Georgia, serif;
+  --font-sans: "IBM Plex Sans", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "IBM Plex Sans", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --font-math: "STIX Two Text", "STIX Two Math", "Cambria Math", Georgia, serif;
 }
