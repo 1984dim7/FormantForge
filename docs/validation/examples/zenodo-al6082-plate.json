@@ -1,0 +1,25 @@
+// Open dataset: Impact hammer test of an Aluminium 6082 T6 plate (260 x 246 x 1.50 mm, free edges).
+// Source: Saullo G. P. Castro (2022), Zenodo DOI 10.5281/zenodo.6813857.
+// Accelerometer fixed at Point 5 (corner u=1.0, v=0.0). Lengths in mm.
+{
+  "name": "zenodo-6813857-al6082-plate",
+  "shape": "plate",
+
+  "length_mm": 260.0,
+  "width_mm": 246.0,
+  "thickness_mm": 1.50,
+
+  "material": {
+    "preset": "aluminium",
+    "youngs_modulus_GPa": 70.0,
+    "density_kg_m3": 2700.0,
+    "poisson_ratio": 0.33
+  },
+
+  "strike": { "along_length": 0.0, "across_width": 0.0 },
+  "sensor": { "along_length": 1.0, "across_width": 0.0 },
+
+  "uncertainty": { "length_mm": 0.5, "width_mm": 0.5, "thickness_mm": 0.01, "density_percent": 1.0 },
+
+  "notes": "Free plate suspended on cotton threads at two corners; accelerometer at corner Point 5 (1.0, 0.0)"
+}
