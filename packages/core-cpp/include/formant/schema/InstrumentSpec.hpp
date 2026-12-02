@@ -116,6 +116,12 @@ struct MaterialParams {
     double densityKgM3 = 430.0;
     double rayleighAlpha = 1.6;
     double rayleighBeta = 1.8e-7;
+    // Physical damping constants (SI units; used when InstrumentSpec::usePhysicalDamping is true)
+    double thermalExpansionPerK = 0.0;    // linear CTE alpha_T [1/K]
+    double thermalConductivityWmK = 0.0;  // kappa [W/(m*K)]
+    double specificHeatJKgK = 0.0;        // c_p [J/(kg*K)]
+    double intrinsicLossFactor = 0.0;     // frequency-independent background loss eta_int [-]
+    double ambientTempK = 293.15;         // T_0 [K] (20 C)
     double grainAngleDeg = 18.0;
     std::array<float, 3> baseColorRgb{0.58f, 0.41f, 0.24f};
     float metallic = 0.08f;
@@ -171,6 +177,11 @@ struct InstrumentSpec {
     double minFreqHz = 24.0;
     double maxFreqHz = 18000.0;
     int meshDensity = 16; // grid divisions or circumferential segments
+    bool usePhysicalDamping = false; // true: Lifshitz-Roukes TED + intrinsic + radiation damping
+    bool usePhysicalRadiation = false; // true: unbaffled Pade Kirchhoff-Helmholtz radiation transfer
+    bool useExplicitMicPositions = false;
+    std::array<double, 3> explicitMicLM{0.0, 0.30, 0.0}; // offset from mesh center [m]
+    std::array<double, 3> explicitMicRM{0.0, 0.30, 0.0}; // offset from mesh center [m]
 };
 
 struct SynthParams {
@@ -204,6 +215,18 @@ struct SynthParams {
     float samplerAttack = 0.004f;
     float samplerRelease = 0.45f;
     bool samplerLoop = false;
+
+    // Pillar 3: Physical Realism (Strike Angle & Surface Micro-Texture)
+    float strikeAngle = 12.0f;    // degrees: 0 = perpendicular normal, 85 = grazing scrape
+    float surfaceTexture = 0.45f; // 0..1: contact micro-asperity friction & scrape transient
+
+    // Pillar 2: Corpus-Style 3D Resonator FX parameters
+    float fxMix = 0.65f;          // 0..1: Dry/Wet resonator blend
+    float fxInputGain = 1.0f;     // 0..2: External input excitation drive
+    float fxInputHpf = 60.0f;     // 20..2000 Hz: Input high-pass filter cutoff
+
+    // Validation mode: bypass performance colorations (tilts, detuning, room, limiter, tail, scrape)
+    bool physicsMode = false;
 };
 
 struct FactoryPreset {

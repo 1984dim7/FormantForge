@@ -19,6 +19,10 @@ struct AcousticModeData {
     std::vector<float> vertexNormalDisp;
     // 3D modal displacement vector per vertex (for WebGL vertex displacement shader)
     std::vector<Vec3f> vertexDisp3D;
+    // Both shapes above are divided by the largest normal displacement of the mode. Multiplying them by this value
+    // gives the mass-normalised eigenvector back (x^T M x = 1, SI units), which the excitation of a mode by a force at a
+    // point needs: displacement = x(point) . F / (omega) for an impulse. Cavity and tail modes keep 1.0.
+    double eigenvectorScale = 1.0;
 };
 
 struct ModalSnapshot {

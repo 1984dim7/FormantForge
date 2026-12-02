@@ -1,6 +1,9 @@
 #include "formant/fem/SparseFemSolver.hpp"
 #include "formant/common/Types.hpp"
 #include "formant/fem/CavityAndTail.hpp"
+#include "formant/fem/HexElement.hpp"
+#include "formant/fem/AcousticRadiation.hpp"
+#include "formant/fem/PhysicalDamping.hpp"
 #include "formant/fem/ShellElement.hpp"
 #include "formant/fem/TetElement.hpp"
 
@@ -81,7 +84,7 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
             assembleRibBeamElement(mesh.vertices[static_cast<size_t>(rib.v0)],
                                    mesh.vertices[static_cast<size_t>(rib.v1)],
                                    rib.width, rib.height, rib.stiffnessScale,
-                                   spec.material, Krib, Mrib);
+                                   spec.material, Krib, Mrib, rib.plateThickness, rib.flangeWidth);
             int ldofs[6] = {
                 dofMap[static_cast<size_t>(rib.v0) * 3 + 0],
                 dofMap[static_cast<size_t>(rib.v0) * 3 + 1],
@@ -102,38 +105,73 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
             }
         }
     } else {
-        if (mesh.tets.empty()) return snapshot;
+        if (mesh.tets.empty() && mesh.hexes.empty()) return snapshot;
         const auto D = buildOrthotropicElasticity(spec.material);
-        tripsK.reserve(mesh.tets.size() * 144);
-        tripsM.reserve(mesh.tets.size() * 144);
+        const double rho = spec.material.densityKgM3;
 
-        Eigen::Matrix<double, 12, 12> Ke, Me;
-        for (const auto& tet : mesh.tets) {
-            Vec3 pts[4] = {
-                mesh.vertices[static_cast<size_t>(tet.v[0])],
-                mesh.vertices[static_cast<size_t>(tet.v[1])],
-                mesh.vertices[static_cast<size_t>(tet.v[2])],
-                mesh.vertices[static_cast<size_t>(tet.v[3])]
-            };
-            assembleTetElement(pts, D, spec.material.densityKgM3, 0.35, Ke, Me);
-
-            int ldofs[12];
-            for (int a = 0; a < 4; ++a) {
-                int vid = tet.v[a];
-                ldofs[a * 3 + 0] = dofMap[static_cast<size_t>(vid) * 3 + 0];
-                ldofs[a * 3 + 1] = dofMap[static_cast<size_t>(vid) * 3 + 1];
-                ldofs[a * 3 + 2] = dofMap[static_cast<size_t>(vid) * 3 + 2];
+        // Scatter an element (nn nodes, 3 DOF each) into the triplet lists, skipping pinned DOFs.
+        auto scatter = [&](const auto& Ke, const auto& Me, const int* nodes, int nn) {
+            int ldofs[24];
+            for (int a = 0; a < nn; ++a) {
+                for (int d = 0; d < 3; ++d) ldofs[a * 3 + d] = dofMap[static_cast<size_t>(nodes[a]) * 3 + d];
             }
-            for (int i = 0; i < 12; ++i) {
+            for (int i = 0; i < nn * 3; ++i) {
                 if (ldofs[i] < 0) continue;
-                for (int j = 0; j < 12; ++j) {
+                for (int j = 0; j < nn * 3; ++j) {
                     if (ldofs[j] < 0) continue;
-                    double kv = Ke(i, j);
-                    double mv = Me(i, j);
+                    const double kv = Ke(i, j);
+                    const double mv = Me(i, j);
                     if (kv != 0.0) tripsK.emplace_back(ldofs[i], ldofs[j], kv);
                     if (mv != 0.0) tripsM.emplace_back(ldofs[i], ldofs[j], mv);
                 }
             }
+        };
+
+        Eigen::Matrix<double, 12, 12> Ke4, Me4;
+        auto addTet = [&](const int v[4]) {
+            Vec3 pts[4] = {
+                mesh.vertices[static_cast<size_t>(v[0])],
+                mesh.vertices[static_cast<size_t>(v[1])],
+                mesh.vertices[static_cast<size_t>(v[2])],
+                mesh.vertices[static_cast<size_t>(v[3])]
+            };
+            assembleTetElement(pts, D, rho, 0.35, Ke4, Me4);
+            scatter(Ke4, Me4, v, 4);
+        };
+
+        if (!mesh.hexes.empty()) {
+            // Bricks with incompatible modes (no bending locking). A degenerate or inverted brick falls back to the
+            // six tetrahedra it is made of.
+            static constexpr int kSplit[6][4] = {{0, 1, 3, 7}, {0, 1, 7, 5}, {0, 4, 5, 7},
+                                                 {0, 4, 7, 6}, {0, 2, 6, 7}, {0, 2, 3, 7}};
+            tripsK.reserve(mesh.hexes.size() * 576);
+            tripsM.reserve(mesh.hexes.size() * 576);
+            Eigen::Matrix<double, 24, 24> Ke8, Me8;
+            for (const auto& hex : mesh.hexes) {
+                Vec3 pts[8];
+                for (int i = 0; i < 8; ++i) pts[i] = mesh.vertices[static_cast<size_t>(hex.v[i])];
+                bool distinct = true;
+                for (int i = 0; i < 8 && distinct; ++i) {
+                    for (int j = i + 1; j < 8; ++j) {
+                        if (hex.v[i] == hex.v[j]) {
+                            distinct = false;
+                            break;
+                        }
+                    }
+                }
+                if (distinct && assembleHexElement(pts, D, rho, 0.35, Ke8, Me8)) {
+                    scatter(Ke8, Me8, hex.v, 8);
+                } else {
+                    for (const auto& s : kSplit) {
+                        const int tv[4] = {hex.v[s[0]], hex.v[s[1]], hex.v[s[2]], hex.v[s[3]]};
+                        addTet(tv);
+                    }
+                }
+            }
+        } else {
+            tripsK.reserve(mesh.tets.size() * 144);
+            tripsM.reserve(mesh.tets.size() * 144);
+            for (const auto& tet : mesh.tets) addTet(tet.v);
         }
     }
 
@@ -189,18 +227,26 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
     for (int i = 0; i < evals.size(); ++i) order[static_cast<size_t>(i)] = i;
     std::sort(order.begin(), order.end(), [&](int a, int b) { return evals(a) < evals(b); });
 
-    // Virtual stereo microphone positions for Rayleigh PAT integral
+    // Virtual stereo microphone positions for Rayleigh / unbaffled KHI radiation transfer
     Vec3 meshCenter = mesh.bbox.center();
     double span = std::max(mesh.bbox.size().norm(), 0.35);
     double micDist = span * std::clamp(spec.micDistanceRatio, 0.25, 3.0);
     double micAng = std::clamp(spec.micAngleDeg, 0.0, 90.0) * (kPi / 180.0);
     double micY = span * std::clamp(spec.micHeightRatio, -0.5, 1.5);
-    Vec3 micL = meshCenter + Vec3{-micDist * std::sin(micAng), micY, micDist * std::cos(micAng)};
-    Vec3 micR = meshCenter + Vec3{ micDist * std::sin(micAng), micY, micDist * std::cos(micAng)};
+    Vec3 micL = spec.useExplicitMicPositions
+        ? (meshCenter + Vec3{spec.explicitMicLM[0], spec.explicitMicLM[1], spec.explicitMicLM[2]})
+        : (meshCenter + Vec3{-micDist * std::sin(micAng), micY, micDist * std::cos(micAng)});
+    Vec3 micR = spec.useExplicitMicPositions
+        ? (meshCenter + Vec3{spec.explicitMicRM[0], spec.explicitMicRM[1], spec.explicitMicRM[2]})
+        : (meshCenter + Vec3{ micDist * std::sin(micAng), micY, micDist * std::cos(micAng)});
 
     constexpr double cAir = 343.0;
     constexpr double rhoAir = 1.225;
     double maxRad = 0.0;
+    RadiationPatchData radPatches;
+    if (spec.usePhysicalRadiation) {
+        radPatches = precomputeRadiationPatches(mesh);
+    }
 
     for (int idx : order) {
         if (static_cast<int>(snapshot.modes.size()) >= maxReq) break;
@@ -213,8 +259,17 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
         AcousticModeData mode;
         mode.omega = omega;
         mode.frequencyHz = freqHz;
-        double dRate = 0.5 * (spec.material.rayleighAlpha + spec.material.rayleighBeta * lambda);
-        mode.dampingRate = std::clamp(dRate, 0.08, omega * 0.25);
+        if (spec.usePhysicalDamping) {
+            const double participation = isShell
+                ? ((1.0 + spec.material.poissonRatio) / (1.0 - spec.material.poissonRatio))
+                : 1.0;
+            const double dRate = computePhysicalDampingRate(
+                freqHz, spec.lengthM, spec.widthM, spec.thicknessM, spec.material, isShell, participation);
+            mode.dampingRate = std::clamp(dRate, 1e-4, omega * 0.25);
+        } else {
+            double dRate = 0.5 * (spec.material.rayleighAlpha + spec.material.rayleighBeta * lambda);
+            mode.dampingRate = std::clamp(dRate, 0.08, omega * 0.25);
+        }
 
         mode.vertexNormalDisp.assign(static_cast<size_t>(numVerts), 0.0f);
         mode.vertexDisp3D.assign(static_cast<size_t>(numVerts), Vec3f{0.0f, 0.0f, 0.0f});
@@ -249,6 +304,7 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
             }
         }
 
+        mode.eigenvectorScale = maxNormDisp;
         double invMax = 1.0 / maxNormDisp;
         for (int v = 0; v < numVerts; ++v) {
             mode.vertexNormalDisp[static_cast<size_t>(v)] *= static_cast<float>(invMax);
@@ -257,26 +313,36 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
             mode.vertexDisp3D[static_cast<size_t>(v)].z *= static_cast<float>(invMax);
         }
 
-        // Precomputed Acoustic Transfer (Rayleigh Surface Integral)
-        std::complex<double> pL(0.0, 0.0);
-        std::complex<double> pR(0.0, 0.0);
-        double kWave = omega / cAir;
-        for (const auto& st : mesh.surfaceTriangles) {
-            Vec3 centroid = (mesh.vertices[static_cast<size_t>(st.v[0])] +
-                             mesh.vertices[static_cast<size_t>(st.v[1])] +
-                             mesh.vertices[static_cast<size_t>(st.v[2])]) * (1.0 / 3.0);
-            double unAvg = (mode.vertexNormalDisp[static_cast<size_t>(st.v[0])] +
-                            mode.vertexNormalDisp[static_cast<size_t>(st.v[1])] +
-                            mode.vertexNormalDisp[static_cast<size_t>(st.v[2])]) / 3.0;
-            double dL = std::max((micL - centroid).norm(), 0.08);
-            double dR = std::max((micR - centroid).norm(), 0.08);
-            std::complex<double> jw(0.0, omega * rhoAir / kTwoPi);
-            pL += jw * std::exp(std::complex<double>(0.0, -kWave * dL)) * (unAvg * st.area / dL);
-            pR += jw * std::exp(std::complex<double>(0.0, -kWave * dR)) * (unAvg * st.area / dR);
+        // Precomputed Acoustic Transfer (Unbaffled Pade KHI or legacy Rayleigh integral)
+        double radL = 0.0;
+        double radR = 0.0;
+        if (spec.usePhysicalRadiation) {
+            const std::complex<double> pL = computeUnbaffledModeTransfer(
+                mesh, radPatches, mode.vertexDisp3D, omega, micL, rhoAir, cAir);
+            const std::complex<double> pR = computeUnbaffledModeTransfer(
+                mesh, radPatches, mode.vertexDisp3D, omega, micR, rhoAir, cAir);
+            radL = std::abs(pL);
+            radR = std::abs(pR);
+        } else {
+            std::complex<double> pL(0.0, 0.0);
+            std::complex<double> pR(0.0, 0.0);
+            double kWave = omega / cAir;
+            for (const auto& st : mesh.surfaceTriangles) {
+                Vec3 centroid = (mesh.vertices[static_cast<size_t>(st.v[0])] +
+                                 mesh.vertices[static_cast<size_t>(st.v[1])] +
+                                 mesh.vertices[static_cast<size_t>(st.v[2])]) * (1.0 / 3.0);
+                double unAvg = (mode.vertexNormalDisp[static_cast<size_t>(st.v[0])] +
+                                mode.vertexNormalDisp[static_cast<size_t>(st.v[1])] +
+                                mode.vertexNormalDisp[static_cast<size_t>(st.v[2])]) / 3.0;
+                double dL = std::max((micL - centroid).norm(), 0.08);
+                double dR = std::max((micR - centroid).norm(), 0.08);
+                std::complex<double> jw(0.0, omega * rhoAir / kTwoPi);
+                pL += jw * std::exp(std::complex<double>(0.0, -kWave * dL)) * (unAvg * st.area / dL);
+                pR += jw * std::exp(std::complex<double>(0.0, -kWave * dR)) * (unAvg * st.area / dR);
+            }
+            radL = std::max(std::abs(pL), 1e-6);
+            radR = std::max(std::abs(pR), 1e-6);
         }
-
-        double radL = std::max(std::abs(pL), 1e-6);
-        double radR = std::max(std::abs(pR), 1e-6);
         mode.leftGain = static_cast<float>(radL);
         mode.rightGain = static_cast<float>(radR);
         maxRad = std::max({maxRad, radL, radR});

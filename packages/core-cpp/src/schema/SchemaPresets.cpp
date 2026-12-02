@@ -27,6 +27,10 @@ MaterialParams getMaterialPreset(MaterialId id) {
             m.densityKgM3 = 8600.0;
             m.rayleighAlpha = 0.42;
             m.rayleighBeta = 4.5e-8;
+            m.thermalExpansionPerK = 18.0e-6;
+            m.thermalConductivityWmK = 50.0;
+            m.specificHeatJKgK = 380.0;
+            m.intrinsicLossFactor = 2.0e-4;
             m.grainAngleDeg = 0.0;
             m.baseColorRgb = {0.72f, 0.56f, 0.30f};
             m.metallic = 0.88f;
@@ -66,6 +70,10 @@ MaterialParams getMaterialPreset(MaterialId id) {
             m.densityKgM3 = 7850.0;
             m.rayleighAlpha = 0.38;
             m.rayleighBeta = 3.2e-8;
+            m.thermalExpansionPerK = 11.5e-6;
+            m.thermalConductivityWmK = 46.0;
+            m.specificHeatJKgK = 470.0;
+            m.intrinsicLossFactor = 1.0e-4;
             m.grainAngleDeg = 0.0;
             m.baseColorRgb = {0.46f, 0.52f, 0.58f};
             m.metallic = 0.92f;
@@ -79,6 +87,10 @@ MaterialParams getMaterialPreset(MaterialId id) {
             m.densityKgM3 = 2700.0;
             m.rayleighAlpha = 0.55;
             m.rayleighBeta = 5.5e-8;
+            m.thermalExpansionPerK = 23.6e-6;
+            m.thermalConductivityWmK = 167.0;
+            m.specificHeatJKgK = 896.0;
+            m.intrinsicLossFactor = 3.6e-6;
             m.grainAngleDeg = 0.0;
             m.baseColorRgb = {0.58f, 0.63f, 0.68f};
             m.metallic = 0.86f;
@@ -92,6 +104,10 @@ MaterialParams getMaterialPreset(MaterialId id) {
             m.densityKgM3 = 19300.0;
             m.rayleighAlpha = 0.65;
             m.rayleighBeta = 6.0e-8;
+            m.thermalExpansionPerK = 14.2e-6;
+            m.thermalConductivityWmK = 317.0;
+            m.specificHeatJKgK = 129.0;
+            m.intrinsicLossFactor = 3.0e-4;
             m.grainAngleDeg = 0.0;
             m.baseColorRgb = {0.98f, 0.78f, 0.22f};
             m.metallic = 0.96f;
@@ -144,6 +160,10 @@ MaterialParams getMaterialPreset(MaterialId id) {
             m.densityKgM3 = 4430.0;
             m.rayleighAlpha = 0.34;
             m.rayleighBeta = 3.0e-8;
+            m.thermalExpansionPerK = 8.6e-6;
+            m.thermalConductivityWmK = 6.7;
+            m.specificHeatJKgK = 526.0;
+            m.intrinsicLossFactor = 5.0e-5;
             m.grainAngleDeg = 0.0;
             m.baseColorRgb = {0.54f, 0.57f, 0.62f};
             m.metallic = 0.92f;

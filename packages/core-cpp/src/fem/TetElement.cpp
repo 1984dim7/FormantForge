@@ -1,5 +1,6 @@
 #include "formant/fem/TetElement.hpp"
 #include "formant/common/Types.hpp"
+#include <Eigen/Dense>
 #include <algorithm>
 #include <cmath>
 
@@ -28,32 +29,42 @@ double invert3x3(const double m[3][3], double inv[3][3]) {
 } // namespace
 
 std::array<std::array<double, 6>, 6> buildOrthotropicElasticity(const MaterialParams& mat) {
-    double E = std::max(mat.youngsModulusPa, 1e6);
-    double nu = std::clamp(mat.poissonRatio, 0.05, 0.45);
-    double ratio = std::clamp(mat.transverseRatio, 0.03, 1.0);
+    const double E1 = std::max(mat.youngsModulusPa, 1e6);
+    const double nu = std::clamp(mat.poissonRatio, 0.05, 0.45);
+    const double ratio = std::clamp(mat.transverseRatio, 0.03, 1.0);
+    const double E2 = E1 * ratio;
 
-    double c0 = E / ((1.0 + nu) * (1.0 - 2.0 * nu));
-    double lame1 = c0 * nu;
-    double lame2 = 0.5 * E / (1.0 + nu);
+    // Transversely isotropic wood: grain along x (axis 1), isotropic in the y-z plane (axes 2 and 3). The stiffness
+    // matrix is the exact inverse of the compliance matrix below, so E_L, E_T, nu and both shear moduli come out as
+    // given. G_LT is the same shear modulus the plate elements use; E_T = E_L gives the isotropic Lame matrix.
+    const double G12 = 0.5 * std::sqrt(E1 * E2) / (1.0 + nu);
+    const double G23 = E2 / (2.0 * (1.0 + nu));
+    Eigen::Matrix<double, 6, 6> S = Eigen::Matrix<double, 6, 6>::Zero();
+    S(0, 0) = 1.0 / E1;
+    S(1, 1) = S(2, 2) = 1.0 / E2;
+    S(0, 1) = S(1, 0) = S(0, 2) = S(2, 0) = -nu / E1;
+    S(1, 2) = S(2, 1) = -nu / E2;
+    S(3, 3) = 1.0 / G12;
+    S(4, 4) = 1.0 / G23;
+    S(5, 5) = 1.0 / G12;
 
-    double dIso[6][6] = {
-        {lame1 + 2.0 * lame2, lame1,               lame1,               0,     0,     0},
-        {lame1,               lame1 + 2.0 * lame2, lame1,               0,     0,     0},
-        {lame1,               lame1,               lame1 + 2.0 * lame2, 0,     0,     0},
-        {0,                   0,                   0,                   lame2, 0,     0},
-        {0,                   0,                   0,                   0,     lame2, 0},
-        {0,                   0,                   0,                   0,     0,     lame2}
-    };
-
-    double sT = std::sqrt(ratio);
-    double sS = std::pow(ratio, 0.25);
-    double S[6] = {1.0, sT, sT, sS, std::sqrt(ratio), sS};
+    Eigen::Matrix<double, 6, 6> Dm;
+    if (Eigen::LLT<Eigen::Matrix<double, 6, 6>>(S).info() == Eigen::Success) {
+        Dm = S.inverse();
+    } else {
+        // Not positive definite (cannot happen inside the clamped ranges): fall back to the isotropic matrix.
+        const double lame1 = E1 * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+        const double lame2 = 0.5 * E1 / (1.0 + nu);
+        Dm.setZero();
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) Dm(i, j) = (i == j) ? lame1 + 2.0 * lame2 : lame1;
+            Dm(i + 3, i + 3) = lame2;
+        }
+    }
 
     std::array<std::array<double, 6>, 6> D{};
     for (int i = 0; i < 6; ++i) {
-        for (int j = 0; j < 6; ++j) {
-            D[i][j] = S[i] * dIso[i][j] * S[j];
-        }
+        for (int j = 0; j < 6; ++j) D[static_cast<size_t>(i)][static_cast<size_t>(j)] = Dm(i, j);
     }
     return D;
 }

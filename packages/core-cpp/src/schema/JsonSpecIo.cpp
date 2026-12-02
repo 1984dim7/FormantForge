@@ -313,6 +313,12 @@ bool parseInstrumentJson(const std::string& jsonText,
     sp.samplerAttack = static_cast<float>(std::clamp(extractNum(synthBlock, "samplerAttack", sp.samplerAttack), 0.001, 0.5));
     sp.samplerRelease = static_cast<float>(std::clamp(extractNum(synthBlock, "samplerRelease", sp.samplerRelease), 0.02, 3.0));
     sp.samplerLoop = extractNum(synthBlock, "samplerLoop", sp.samplerLoop ? 1.0 : 0.0) >= 0.5;
+    sp.strikeAngle = static_cast<float>(std::clamp(extractNum(synthBlock, "strikeAngle", sp.strikeAngle), 0.0, 85.0));
+    sp.surfaceTexture = static_cast<float>(std::clamp(extractNum(synthBlock, "surfaceTexture", sp.surfaceTexture), 0.0, 1.0));
+    sp.fxMix = static_cast<float>(std::clamp(extractNum(synthBlock, "fxMix", sp.fxMix), 0.0, 1.0));
+    sp.fxInputGain = static_cast<float>(std::clamp(extractNum(synthBlock, "fxInputGain", sp.fxInputGain), 0.0, 2.0));
+    sp.fxInputHpf = static_cast<float>(std::clamp(extractNum(synthBlock, "fxInputHpf", sp.fxInputHpf), 20.0, 2000.0));
+    sp.physicsMode = extractNum(synthBlock, "physicsMode", sp.physicsMode ? 1.0 : 0.0) >= 0.5;
     outPreset.synth = sp;
 
     return true;
@@ -432,7 +438,13 @@ std::string serializeInstrumentJson(const FactoryPreset& p) {
         << "    \"samplerRoot\": " << p.synth.samplerRoot << ",\n"
         << "    \"samplerAttack\": " << p.synth.samplerAttack << ",\n"
         << "    \"samplerRelease\": " << p.synth.samplerRelease << ",\n"
-        << "    \"samplerLoop\": " << (p.synth.samplerLoop ? "true" : "false") << "\n"
+        << "    \"samplerLoop\": " << (p.synth.samplerLoop ? "true" : "false") << ",\n"
+        << "    \"strikeAngle\": " << p.synth.strikeAngle << ",\n"
+        << "    \"surfaceTexture\": " << p.synth.surfaceTexture << ",\n"
+        << "    \"fxMix\": " << p.synth.fxMix << ",\n"
+        << "    \"fxInputGain\": " << p.synth.fxInputGain << ",\n"
+        << "    \"fxInputHpf\": " << p.synth.fxInputHpf << ",\n"
+        << "    \"physicsMode\": " << (p.synth.physicsMode ? "true" : "false") << "\n"
         << "  }\n"
         << "}\n";
     return oss.str();

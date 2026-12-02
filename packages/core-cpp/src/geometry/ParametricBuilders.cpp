@@ -8,6 +8,9 @@ namespace ff {
 namespace {
 
 int addHexAs6Tets(MeshData& mesh, const std::array<int, 8>& c) {
+    HexElementData hex;
+    for (int i = 0; i < 8; ++i) hex.v[i] = c[static_cast<size_t>(i)];
+    mesh.hexes.push_back(hex);
     static constexpr int kTets[6][4] = {
         {0, 1, 3, 7},
         {0, 1, 7, 5},
@@ -144,12 +147,28 @@ void applyBoundaryCondition(MeshData& mesh, BoundaryCondition bc) {
     }
 }
 
+// Ribs are glued to the plate face and act as T-beams. The flange is 10 plate thicknesses on each side of the rib, the
+// usual effective width of a thin timber panel acting with a stiffener. It is a modelling choice to calibrate against
+// measurements.
+RibSegment makeRibSegment(int v0, int v1, const RibSpec& r, double stiffnessScale, double plateThickness) {
+    RibSegment seg;
+    seg.v0 = v0;
+    seg.v1 = v1;
+    seg.width = r.width;
+    seg.height = r.height;
+    seg.stiffnessScale = stiffnessScale;
+    seg.plateThickness = plateThickness;
+    seg.flangeWidth = r.width + 20.0 * plateThickness;
+    return seg;
+}
+
 void addGridRibSegments(MeshData& mesh,
                         const std::vector<std::vector<int>>& grid,
                         int nx,
                         int nz,
                         const std::vector<RibSpec>& ribs,
-                        double stiffnessScale) {
+                        double stiffnessScale,
+                        double plateThickness) {
     for (const auto& r : ribs) {
         int i0 = std::clamp(static_cast<int>(std::round(r.uStart * nx)), 0, nx);
         int j0 = std::clamp(static_cast<int>(std::round(r.vStart * nz)), 0, nz);
@@ -166,7 +185,7 @@ void addGridRibSegments(MeshData& mesh,
             int jj = std::clamp(static_cast<int>(std::round(j0 + (j1 - j0) * t)), 0, nz);
             int curV = grid[ii][jj];
             if (curV != prevV) {
-                mesh.ribSegments.push_back({prevV, curV, r.width, r.height, stiffnessScale});
+                mesh.ribSegments.push_back(makeRibSegment(prevV, curV, r, stiffnessScale, plateThickness));
                 prevV = curV;
             }
         }
@@ -279,7 +298,7 @@ void buildGrandOrPlateShell(const InstrumentSpec& spec, MeshData& mesh, bool gra
 
     // Add structural ribs along diagonal spruce soundboard lines
     std::vector<RibSpec> ribs = spec.ribs.empty() ? generateDefaultRibs(spec) : spec.ribs;
-    addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale);
+    addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale, spec.thicknessM);
 
     // For RectangularPlate, keep clean thin-shell plate without grand cabinet
     if (!grandOutline) {
@@ -521,7 +540,9 @@ void buildRevolvedBell(const InstrumentSpec& spec, MeshData& mesh) {
     const double H = std::max(spec.lengthM, 0.12);
     const double R = std::max(spec.widthM * 0.5, 0.06);
     const double wall = std::clamp(spec.thicknessM, 0.005, R * 0.32);
-    const int nTheta = std::clamp(spec.meshDensity + 2, 12, 24);
+    // Bricks converge with the circumferential divisions (error ~ 1/nTheta^2): 36 keep the first eight modes of a bell
+    // within about 2% of the converged solution.
+    const int nTheta = std::clamp(2 * spec.meshDensity + 8, 24, 48);
     const int nProfile = 10;
 
     auto vid = [&](int it, int ip, int ir) {
@@ -559,7 +580,16 @@ void buildRevolvedBell(const InstrumentSpec& spec, MeshData& mesh) {
 
     extractBoundaryFacesFromTets(mesh);
     mesh.recomputeNormalsAndBounds();
-    populateUVsFromBBox(mesh);
+    // Cylindrical UV mapping: u = circumferential angle [0, 1), v = vertical height (0 = lip, 1 = crown)
+    mesh.uvCoords.resize(mesh.vertices.size());
+    for (int it = 0; it < nTheta; ++it) {
+        const float u = static_cast<float>(it) / static_cast<float>(nTheta);
+        for (int ip = 0; ip <= nProfile; ++ip) {
+            const float v = static_cast<float>(ip) / static_cast<float>(nProfile);
+            mesh.uvCoords[static_cast<size_t>(vid(it, ip, 0))] = {u, v};
+            mesh.uvCoords[static_cast<size_t>(vid(it, ip, 1))] = {u, v};
+        }
+    }
     applyBoundaryCondition(mesh, spec.boundary);
 }
 
@@ -667,8 +697,13 @@ void buildTubularBore(const InstrumentSpec& spec, MeshData& mesh) {
     const double rInner = std::max(rOuter - wall, rOuter * 0.25);
     const double flare = std::clamp(spec.undercutDepth, 0.0, 0.65); // Conical taper / bell flare
 
-    const int nTheta = std::clamp(spec.meshDensity, 10, 18);
-    const int nLen = std::clamp(spec.meshDensity, 12, 18);
+    // 24 x 24 bricks keep the first six modes of the tube within about 2% of the converged solution. The cap is
+    // deliberate: every hole is one brick long, so a finer mesh would shrink the holes and change the instrument.
+    // Embouchure and tone holes sit at fixed fractions of the length, so the mesh does not move them.
+    const int nTheta = std::clamp(spec.meshDensity + 10, 20, 24);
+    const int nLen = std::clamp(spec.meshDensity + 10, 22, 24);
+    const int holeIndex[4] = {static_cast<int>(std::lround(nLen * 2.0 / 14.0)), static_cast<int>(std::lround(nLen * 7.0 / 14.0)),
+                              static_cast<int>(std::lround(nLen * 9.0 / 14.0)), static_cast<int>(std::lround(nLen * 10.0 / 14.0))};
 
     auto vid = [&](int it, int il, int ir) {
         int tw = ((it % nTheta) + nTheta) % nTheta;
@@ -696,7 +731,7 @@ void buildTubularBore(const InstrumentSpec& spec, MeshData& mesh) {
         double thetaMid = kTwoPi * (static_cast<double>(it) + 0.5) / nTheta;
         bool topStrip = (std::sin(thetaMid) > 0.82);
         for (int il = 0; il < nLen; ++il) {
-            if (topStrip && (il == 2 || il == nLen / 2 || il == nLen / 2 + 2 || il == nLen - 4)) {
+            if (topStrip && (il == holeIndex[0] || il == holeIndex[1] || il == holeIndex[2] || il == holeIndex[3])) {
                 continue;
             }
             std::array<int, 8> c = {
@@ -862,7 +897,7 @@ void buildAcousticGuitarBody(const InstrumentSpec& spec, MeshData& mesh) {
         if (spec.ribCount >= 4) ribs.push_back({0.06, 0.30, 0.18, 0.70, 0.007, rh * 0.75});
         if (spec.ribCount >= 5) ribs.push_back({0.78, 0.18, 0.78, 0.82, 0.009, rh * 0.90});
     }
-    addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale);
+    addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale, spec.thicknessM);
     finalizeShellBoundaryAndOrphans(mesh, grid, nx, nz, spec.boundary);
 
     // 2. 3D Arched Back Plate (Pinned Soundbox Bottom at y = -halfD)
@@ -1088,7 +1123,7 @@ void buildArchedViolinBody(const InstrumentSpec& spec, MeshData& mesh) {
             ribs.push_back({0.42, 0.62, 0.52, 0.62, 0.006, spec.ribHeightM * 0.85}); // soundpost coupling stiffener
         }
     }
-    addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale);
+    addGridRibSegments(mesh, grid, nx, nz, ribs, spec.ribStiffnessScale, spec.thicknessM);
     finalizeShellBoundaryAndOrphans(mesh, grid, nx, nz, spec.boundary);
 
     if (spec.stringNetwork.enabled) {
@@ -1310,7 +1345,7 @@ void buildOutlineShell(const InstrumentSpec& spec, MeshData& mesh) {
                 const auto edgeKey = std::make_pair(std::min(prevV, curV), std::max(prevV, curV));
                 if (!seenRibEdge[edgeKey]) {
                     seenRibEdge[edgeKey] = true;
-                    mesh.ribSegments.push_back({prevV, curV, r.width, r.height, spec.ribStiffnessScale});
+                    mesh.ribSegments.push_back(makeRibSegment(prevV, curV, r, spec.ribStiffnessScale, spec.thicknessM));
                 }
             }
             prevV = curV;
@@ -1576,6 +1611,111 @@ InstrumentSpec convertPresetToOutlineShell(const InstrumentSpec& src) {
 
     out.support.mode = (src.boundary == BoundaryCondition::FreeFree) ? SupportMode::Free : SupportMode::Rim;
     return out;
+}
+
+MeshData buildSpecimenBar(double lengthM, double widthM, double thicknessM, int nx, int ny, int nz) {
+    MeshData mesh;
+    mesh.topology = MeshTopologyKind::SolidTet;
+    nx = std::max(nx, 1);
+    ny = std::max(ny, 1);
+    nz = std::max(nz, 1);
+    auto vid = [&](int ix, int iy, int iz) { return (ix * (ny + 1) + iy) * (nz + 1) + iz; };
+    mesh.vertices.resize(static_cast<size_t>((nx + 1) * (ny + 1) * (nz + 1)));
+    for (int ix = 0; ix <= nx; ++ix) {
+        for (int iy = 0; iy <= ny; ++iy) {
+            for (int iz = 0; iz <= nz; ++iz) {
+                mesh.vertices[static_cast<size_t>(vid(ix, iy, iz))] = {
+                    (static_cast<double>(ix) / nx - 0.5) * lengthM,
+                    (static_cast<double>(iy) / ny - 0.5) * thicknessM,
+                    (static_cast<double>(iz) / nz - 0.5) * widthM};
+            }
+        }
+    }
+    for (int ix = 0; ix < nx; ++ix) {
+        for (int iy = 0; iy < ny; ++iy) {
+            for (int iz = 0; iz < nz; ++iz) {
+                addHexAs6Tets(mesh, {vid(ix, iy, iz), vid(ix + 1, iy, iz), vid(ix, iy + 1, iz),
+                                     vid(ix + 1, iy + 1, iz), vid(ix, iy, iz + 1), vid(ix + 1, iy, iz + 1),
+                                     vid(ix, iy + 1, iz + 1), vid(ix + 1, iy + 1, iz + 1)});
+            }
+        }
+    }
+    extractBoundaryFacesFromTets(mesh);
+    mesh.recomputeNormalsAndBounds();
+    populateUVsFromBBox(mesh);
+    mesh.pinnedVertices.assign(mesh.vertices.size(), 0);
+    return mesh;
+}
+
+SpecimenDivisions suggestSpecimenBarDivisions(double lengthM, double widthM, double thicknessM, int refine) {
+    refine = std::clamp(refine, 1, 4);
+    const double t = std::max(thicknessM, 1e-6);
+    SpecimenDivisions d;
+    d.ny = 2 * refine;
+    const double dy = t / d.ny;
+    // Linear bricks put an error of about (k h)^2 / 12 on a bending mode of wavenumber k, so the divisions along the bar
+    // matter more than the ones through it: bricks about three times longer than they are thick for a slender bar, and
+    // never fewer than 80 per refinement step, which keeps the first ten bending modes of any bar within a few tenths of a
+    // percent. A few divisions across the width keep the torsion and width-bending modes honest for a wide, thick strip.
+    d.nx = std::clamp(static_cast<int>(std::lround(lengthM / (3.0 * dy))), 80 * refine, 160 * refine);
+    d.nz = std::clamp(static_cast<int>(std::lround(widthM / (3.0 * dy))), 4 * refine, 24 * refine);
+    return d;
+}
+
+MeshData buildSpecimenPlate(double lengthM, double widthM, double thicknessM, int nx, int nz) {
+    MeshData mesh;
+    mesh.topology = MeshTopologyKind::ThinShellAndRibs;
+    nx = std::max(nx, 1);
+    nz = std::max(nz, 1);
+    auto vid = [&](int ix, int iz) { return ix * (nz + 1) + iz; };
+    mesh.vertices.resize(static_cast<size_t>((nx + 1) * (nz + 1)));
+    mesh.uvCoords.resize(mesh.vertices.size());
+    mesh.pinnedVertices.assign(mesh.vertices.size(), 0);
+    for (int ix = 0; ix <= nx; ++ix) {
+        for (int iz = 0; iz <= nz; ++iz) {
+            const double u = static_cast<double>(ix) / nx;
+            const double v = static_cast<double>(iz) / nz;
+            mesh.vertices[static_cast<size_t>(vid(ix, iz))] = {(u - 0.5) * lengthM, 0.0, (v - 0.5) * widthM};
+            mesh.uvCoords[static_cast<size_t>(vid(ix, iz))] = {static_cast<float>(u), static_cast<float>(v)};
+        }
+    }
+    auto addTri = [&](int a, int b, int c) {
+        mesh.shellTriangles.push_back({{a, b, c}, thicknessM});
+        Vec3 n = (mesh.vertices[static_cast<size_t>(b)] - mesh.vertices[static_cast<size_t>(a)])
+                     .cross(mesh.vertices[static_cast<size_t>(c)] - mesh.vertices[static_cast<size_t>(a)]);
+        const double area = 0.5 * n.norm();
+        if (n.y < 0.0) {
+            std::swap(b, c);
+            n = n * -1.0;
+        }
+        SurfaceTriangle st;
+        st.v[0] = a;
+        st.v[1] = b;
+        st.v[2] = c;
+        st.normal = n * (0.5 / area);
+        st.area = area;
+        mesh.surfaceTriangles.push_back(st);
+    };
+    for (int ix = 0; ix < nx; ++ix) {
+        for (int iz = 0; iz < nz; ++iz) {
+            const int a = vid(ix, iz), b = vid(ix + 1, iz), c = vid(ix + 1, iz + 1), d = vid(ix, iz + 1);
+            addTri(a, c, b);
+            addTri(a, d, c);
+        }
+    }
+    mesh.recomputeNormalsAndBounds();
+    return mesh;
+}
+
+SpecimenDivisions suggestSpecimenPlateDivisions(double lengthM, double widthM, double thicknessM, int refine) {
+    (void)thicknessM;
+    refine = std::clamp(refine, 1, 4);
+    const double longSide = std::max(lengthM, widthM);
+    const double cell = longSide / (36.0 * refine);
+    SpecimenDivisions d;
+    d.nx = std::clamp(static_cast<int>(std::lround(lengthM / cell)), 6, 160);
+    d.nz = std::clamp(static_cast<int>(std::lround(widthM / cell)), 6, 160);
+    return d;
 }
 
 MeshData buildParametricInstrumentMesh(const InstrumentSpec& spec) {

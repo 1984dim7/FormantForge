@@ -74,6 +74,10 @@ public:
     void setSynthParams(const SynthParams& params) noexcept;
     SynthParams getSynthParams() const noexcept;
 
+    // Lock-free SI physical hammer configuration (double-buffered POD).
+    void setPhysicalHammerSpec(const PhysicalHammerSpec& spec) noexcept;
+    void clearPhysicalHammerSpec() noexcept;
+
     // Lock-free MIDI & 3D strike triggers (safe from UI, JUCE message thread, or audio thread).
     // midiChannel: 0 = channel-agnostic (legacy), 1..16 = MPE per-note channel. noteOff with
     // midiChannel 0 releases every voice playing midiNote.
@@ -94,6 +98,9 @@ public:
 
     // Real-time audio callback: 100% lock-free and zero heap allocation.
     void processBlock(float* outL, float* outR, int numFrames) noexcept;
+
+    // Real-time Corpus-style external audio Resonator FX callback: 100% lock-free and zero heap alloc.
+    void processEffectBlock(const float* inL, const float* inR, float* outL, float* outR, int numFrames) noexcept;
 
     // Lock-free 60fps UI visual telemetry reader.
     void readVisualTelemetry(VisualTelemetry& out) const noexcept;
@@ -136,6 +143,14 @@ private:
         float pluckRemaining = 0.0f;
         float pluckDecay = 0.9f;
         uint32_t noiseRng = 0x13572468u;
+        // Material surface micro-texture & stringless pluck scrape POD state (RT-safe)
+        float scrapeRemaining = 0.0f;
+        float scrapeDecay = 0.92f;
+        float scrapeHpIn = 0.0f;
+        float scrapeHpOut = 0.0f;
+        float scrapeLpState = 0.0f;
+        float scrapeTickDelay = 0.0f;
+        float scrapeTickGain = 0.0f;
         // Held tremolo roll (rollRate > 3 Hz): time to next re-trigger and alternating hand.
         float rollTimer = 0.0f;
         uint8_t rollHand = 0;
@@ -186,7 +201,7 @@ private:
         int channel = 0;
     };
 
-    void drainEvents() noexcept;
+    void drainEvents(bool fxMode = false) noexcept;
     void handleNoteOn(int midiNote, float velocity, int explicitVertexId, bool forceFixedPitch,
                       int midiChannel = 0) noexcept;
     void handleNoteOff(int midiNote, int midiChannel) noexcept;
@@ -196,6 +211,16 @@ private:
     void retuneWaveguides(Voice& v) noexcept;
     static float quantiseSlide(float slide01) noexcept;
     void configureVoiceBank(Voice& v, const ModalBankData& bank, const SynthParams& p, double targetFreq) noexcept;
+    void configureFxBanks(const ModalBankData& bank, const SynthParams& p) noexcept;
+    static void triggerSurfaceScrape(Voice& v, const ModalBankData& bank, const SynthParams& p,
+                                   float velocity, double sampleRate) noexcept;
+    static void stepSurfaceScrape(Voice& v, const ModalBankData& bank, const SynthParams& p,
+                                  float hammerForce, float dt, float& outDirectL,
+                                  float& outDirectR, float& outBodyTap) noexcept;
+    static void applyNonlinearCascade(VoiceModalBank& modal, float nonlin) noexcept;
+    PhysicalHammerSpec resolvePhysicalHammerSpec(const ModalBankData& bank,
+                                                 float velocity,
+                                                 float hardness) const noexcept;
 
     double sampleRate_ = 48000.0;
     uint64_t voiceCounter_ = 0;
@@ -224,6 +249,11 @@ private:
     std::array<SynthParams, 2> paramBuffers_{};
     std::atomic<int> publishedParamIdx_{0};
 
+    // Lock-free SI physical hammer spec double-buffer
+    std::array<PhysicalHammerSpec, 2> physHammerBuffers_{};
+    std::atomic<int> activePhysHammerIndex_{0};
+    std::atomic<bool> useExplicitPhysHammer_{false};
+
     SpscQueue<Event, 1024> eventQueue_;
     std::array<Voice, kMaxVoices> voices_{};
     AcousticSpace space_;
@@ -233,6 +263,23 @@ private:
     std::atomic<int> publishedSamplerSlot_{0};
     int currentSamplerSlot_ = 0;
     std::unique_ptr<Voice> captureVoice_;
+
+    // Pre-allocated Corpus-style stereo 3D Resonator FX banks & input conditioning (POD, zero RT alloc)
+    std::unique_ptr<VoiceModalBank> fxBankL_;
+    std::unique_ptr<VoiceModalBank> fxBankR_;
+    int fxConfigSlot_ = -1;
+    int fxMidiNote_ = 60;
+    int fxLastNote_ = -1;
+    float fxLastStrikeU_ = -1.0f;
+    float fxLastStrikeV_ = -1.0f;
+    float fxLastAngle_ = -1.0f;
+    float fxLastDamp_ = -1.0f;
+    float fxLastBright_ = -1.0f;
+    float fxLastWidth_ = -1.0f;
+    float fxLastBend_ = 0.0f;
+    bool fxLastPitchTracked_ = true;
+    float fxHpfInL_ = 0.0f, fxHpfOutL_ = 0.0f;
+    float fxHpfInR_ = 0.0f, fxHpfOutR_ = 0.0f;
 
     // Lock-free visual telemetry double-buffer
     std::array<VisualTelemetry, 2> visBuffers_{};

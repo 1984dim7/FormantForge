@@ -19,6 +19,543 @@ using namespace ff;
         }                                                                                \
     } while (0)
 
+static int testPhysicsModeInvariants() {
+    constexpr int kBlock = 128;
+    constexpr double kSr = 48000.0;
+
+    // 1. Free-free aluminium plate with statistical tail enabled to verify tail skip + strike-ratio precision.
+    InstrumentSpec spec = getFactoryPresetByIndex(0).spec;
+    spec.bodyType = BodyGeneratorType::RectangularPlate;
+    spec.boundary = BoundaryCondition::FreeFree;
+    spec.lengthM = 0.45;
+    spec.widthM = 0.30;
+    spec.thicknessM = 0.005;
+    spec.archHeightM = 0.0;
+    spec.edgeTaperRatio = 1.0;
+    spec.ribCount = 0;
+    spec.ribs.clear();
+    spec.cavity.enabled = false;
+    spec.stringNetwork.enabled = false;
+    spec.material = getMaterialPreset(MaterialId::Aluminum6061);
+    spec.maxFemModes = 24;
+    spec.statisticalTailModes = 16;
+    spec.meshDensity = 12;
+
+    const MeshData mesh = buildParametricInstrumentMesh(spec);
+    const ModalSnapshot snap = SparseFemSolver::solve(mesh, spec);
+    FF_CHECK(snap.femModeCount >= 6);
+    FF_CHECK(static_cast<int>(mesh.vertices.size()) <= dsp::kMaxSpatialSlots);
+
+    int m0 = -1;
+    for (int i = 0; i < static_cast<int>(snap.modes.size()); ++i) {
+        if (!snap.modes[static_cast<size_t>(i)].isCavityMode &&
+            !snap.modes[static_cast<size_t>(i)].isStatisticalTail &&
+            snap.modes[static_cast<size_t>(i)].frequencyHz >= 22.0) {
+            m0 = i;
+            break;
+        }
+    }
+    FF_CHECK(m0 >= 0);
+    const double f0 = snap.modes[static_cast<size_t>(m0)].frequencyHz;
+    const auto& disp0 = snap.modes[static_cast<size_t>(m0)].vertexNormalDisp;
+
+    int vA = -1, vB = -1;
+    float bestMax = 0.0f;
+    for (int v = 0; v < static_cast<int>(disp0.size()); ++v) {
+        const float a = std::abs(disp0[static_cast<size_t>(v)]);
+        if (a > bestMax) {
+            bestMax = a;
+            vA = v;
+        }
+        if (a >= 0.30f && a <= 0.65f && vB < 0) {
+            vB = v;
+        }
+    }
+    FF_CHECK(vA >= 0 && vB >= 0 && vA != vB);
+    const double phiA = std::abs(static_cast<double>(disp0[static_cast<size_t>(vA)]));
+    const double phiB = std::abs(static_cast<double>(disp0[static_cast<size_t>(vB)]));
+    FF_CHECK(phiA > phiB * 1.3);
+
+    auto renderImpulse = [&](const SynthParams& p, int vertexId, int midiNote, int numBlocks,
+                             std::vector<float>& monoOut, bool checkAlloc) -> int {
+        auto eng = std::make_unique<dsp::AudioEngine>();
+        eng->prepare(kSr);
+        eng->loadModalSnapshot(mesh, snap, spec);
+        eng->setSynthParams(p);
+
+        std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+        monoOut.clear();
+        monoOut.reserve(static_cast<size_t>(numBlocks) * kBlock);
+
+        eng->strikeVertex(vertexId, 0.5f, midiNote);
+        ff::test::ScopedRtGuard guard;
+        for (int b = 0; b < numBlocks; ++b) {
+            eng->processBlock(outL.data(), outR.data(), kBlock);
+            for (int i = 0; i < kBlock; ++i) {
+                if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) return 1;
+                if (std::abs(outL[i]) >= 1.0f || std::abs(outR[i]) >= 1.0f) return 1;
+                monoOut.push_back(0.5f * (outL[i] + outR[i]));
+            }
+        }
+        if (checkAlloc && (guard.allocs() != 0 || guard.frees() != 0)) return 1;
+        return 0;
+    };
+
+    // 2. Zero RT allocations + Coloration invariance under wildly different performance knobs
+    SynthParams pClean;
+    pClean.physicsMode = true;
+    pClean.excitation = ExcitationType::Pluck;
+    pClean.stringMix = 0.0f;
+    pClean.strikeAngle = 0.0f;
+    pClean.pitchTracked = false;
+    pClean.brightness = 0.0f;
+    pClean.dampingScale = 0.25f;
+    pClean.nonlinearity = 0.0f;
+    pClean.roomMix = 0.0f;
+    pClean.stereoWidth = 0.0f;
+    pClean.masterGain = 0.5f;
+
+    SynthParams pWild = pClean;
+    pWild.pitchTracked = true;
+    pWild.brightness = 1.0f;
+    pWild.dampingScale = 2.5f;
+    pWild.nonlinearity = 0.9f;
+    pWild.roomMix = 0.8f;
+    pWild.stereoWidth = 1.5f;
+
+    std::vector<float> wave1, wave2;
+    FF_CHECK(renderImpulse(pClean, vA, 48, 200, wave1, true) == 0);
+    FF_CHECK(renderImpulse(pWild, vA, 72, 200, wave2, true) == 0);
+    float maxDiff = 0.0f;
+    for (size_t i = 0; i < wave1.size(); ++i) {
+        maxDiff = std::max(maxDiff, std::abs(wave1[i] - wave2[i]));
+    }
+    std::cout << "[RT] PhysicsMode coloration invariance maxDiff=" << maxDiff << "\n";
+    FF_CHECK(maxDiff < 1e-6f);
+
+    // 3. Exact strike-position modal ratio at f0 (Stage 3 foundation)
+    std::vector<float> wA, wB;
+    FF_CHECK(renderImpulse(pClean, vA, 60, 256, wA, false) == 0);
+    FF_CHECK(renderImpulse(pClean, vB, 60, 256, wB, false) == 0);
+
+    auto measureDftAt = [&](const std::vector<float>& buf, double freqHz) -> double {
+        const size_t N = buf.size();
+        const double wStep = 2.0 * 3.14159265358979323846 * freqHz / kSr;
+        double re = 0.0, im = 0.0;
+        for (size_t n = 0; n < N; ++n) {
+            const double hann = 0.5 * (1.0 - std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(n) / static_cast<double>(N - 1)));
+            const double s = static_cast<double>(buf[n]) * hann;
+            re += s * std::cos(wStep * static_cast<double>(n));
+            im -= s * std::sin(wStep * static_cast<double>(n));
+        }
+        return std::hypot(re, im);
+    };
+
+    const double ampA = measureDftAt(wA, f0);
+    const double ampB = measureDftAt(wB, f0);
+    FF_CHECK(ampA > 1e-3 && ampB > 1e-3);
+    const double ratioErrDb = 20.0 * std::log10((ampA / ampB) / (phiA / phiB));
+    std::cout << "[RT] PhysicsMode strike-position f0 ratio error = " << ratioErrDb
+              << " dB (measured=" << (ampA / ampB) << ", expected=" << (phiA / phiB) << ")\n";
+    FF_CHECK(std::abs(ratioErrDb) < 0.2);
+
+    // 4. RevolvedBell with physicsMode = true (tail skip + no artificial doublet detuning)
+    {
+        FactoryPreset bell = getFactoryPresetByIndex(1);
+        const MeshData bMesh = buildParametricInstrumentMesh(bell.spec);
+        const ModalSnapshot bSnap = SparseFemSolver::solve(bMesh, bell.spec);
+        auto eng = std::make_unique<dsp::AudioEngine>();
+        eng->prepare(kSr);
+        eng->loadModalSnapshot(bMesh, bSnap, bell.spec);
+        SynthParams bp = bell.synth;
+        bp.physicsMode = true;
+        bp.masterGain = 0.6f;
+        eng->setSynthParams(bp);
+        eng->strikeVertex(0, 0.7f, 60);
+
+        std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+        float bellPeak = 0.0f;
+        ff::test::ScopedRtGuard guard;
+        for (int b = 0; b < 200; ++b) {
+            eng->processBlock(outL.data(), outR.data(), kBlock);
+            for (int i = 0; i < kBlock; ++i) {
+                FF_CHECK(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+                bellPeak = std::max(bellPeak, std::max(std::abs(outL[i]), std::abs(outR[i])));
+            }
+        }
+        FF_CHECK(guard.allocs() == 0 && guard.frees() == 0);
+        FF_CHECK(bellPeak > 1e-4f && bellPeak < 1.0f);
+    }
+
+    return 0;
+}
+
+static int testPhysicalHertzHammer() {
+    constexpr int kBlock = 128;
+    constexpr double kSr = 48000.0;
+    constexpr double kPi = 3.14159265358979323846;
+
+    // (a) Closed-form rigid half-space Hertz contact verification
+    struct HertzCase {
+        const char* name;
+        dsp::PhysicalHammerSpec spec;
+    };
+    const HertzCase cases[] = {
+        {"Steel5mm_4.1g_on_Al", {0.0041, 0.005, 2.0e11, 0.30, 1.0, 6.9e10, 0.33}},
+        {"Acrylic8mm_12g_on_Al", {0.012, 0.008, 3.0e9, 0.35, 1.0, 6.9e10, 0.33}},
+        {"Rubber10mm_15g_on_Al", {0.015, 0.010, 2.0e7, 0.48, 1.0, 6.9e10, 0.33}},
+    };
+
+    for (const auto& hc : cases) {
+        const double eStar = dsp::computeHertzEffectiveModulus(
+            hc.spec.youngsModulusPa, hc.spec.poissonRatio,
+            hc.spec.bodyYoungsModulusPa, hc.spec.bodyPoissonRatio);
+        const double kH = dsp::computeHertzStiffness(eStar, hc.spec.tipRadiusM);
+        const double v0 = hc.spec.impactSpeedMs;
+        const double m = hc.spec.massKg;
+        const double deltaMax = std::pow((5.0 * m * v0 * v0) / (4.0 * kH), 0.4);
+        const double fMaxExact = kH * std::pow(deltaMax, 1.5);
+        // Landau-Lifshitz / Timoshenko analytical Hertz duration: 2.94322 * deltaMax / v0
+        const double tauExact = 2.94322 * deltaMax / v0;
+        const double impulseExact = 2.0 * m * v0;
+
+        // 1. Engine-rate (48 kHz) integration: impulse conservation, rebound velocity, contact duration
+        {
+            dsp::HammerExciter hx;
+            hx.triggerPhysical(hc.spec);
+            const double dt = 1.0 / kSr;
+            double impulse = 0.0;
+            double peakMeanF = 0.0;
+            int activeSteps = 0;
+            for (int i = 0; i < 4800 && hx.active; ++i) {
+                const double fN = hx.stepPhysical(dt, 0.0, 0.0);
+                FF_CHECK(std::isfinite(fN) && fN >= 0.0);
+                impulse += fN * dt;
+                peakMeanF = std::max(peakMeanF, fN);
+                if (fN > 0.0) ++activeSteps;
+            }
+            FF_CHECK(!hx.active);
+            const double tauMeas = static_cast<double>(activeSteps) * dt;
+            const double impErr = std::abs(impulse - impulseExact) / impulseExact;
+            const double velErr = std::abs(hx.vel + v0) / v0;
+            const double tauTol = std::max(2.0 * dt, 0.03 * tauExact);
+            std::cout << "[Hertz 48k] " << hc.name
+                      << " impErr=" << (impErr * 100.0) << "% velErr=" << (velErr * 100.0)
+                      << "% tauMeas=" << (tauMeas * 1e6) << "us (exact=" << (tauExact * 1e6) << "us)"
+                      << " peakMean=" << peakMeanF << "N (exact=" << fMaxExact << "N)\n";
+            FF_CHECK(impErr < 0.005);
+            FF_CHECK(velErr < 0.005);
+            FF_CHECK(std::abs(tauMeas - tauExact) <= tauTol);
+            if (tauExact > 12.0 * dt) {
+                const double fErr = std::abs(peakMeanF - fMaxExact) / fMaxExact;
+                FF_CHECK(fErr < 0.015);
+            }
+        }
+
+        // 2. Time-resolved waveform check (384 kHz) so sub-sample steel/acrylic pulse peaks are also verified
+        {
+            dsp::HammerExciter hx;
+            hx.triggerPhysical(hc.spec);
+            const double dtFine = 1.0 / 384000.0;
+            double impulse = 0.0;
+            double peakF = 0.0;
+            int activeSteps = 0;
+            for (int i = 0; i < 40000 && hx.active; ++i) {
+                const double fN = hx.stepPhysical(dtFine, 0.0, 0.0);
+                impulse += fN * dtFine;
+                peakF = std::max(peakF, fN);
+                if (fN > 0.0) ++activeSteps;
+            }
+            FF_CHECK(!hx.active);
+            const double fErr = std::abs(peakF - fMaxExact) / fMaxExact;
+            const double impErr = std::abs(impulse - impulseExact) / impulseExact;
+            const double tauMeas = static_cast<double>(activeSteps) * dtFine;
+            const double tauTol = std::max(2.0 * dtFine, 0.03 * tauExact);
+            std::cout << "[Hertz 384k] " << hc.name
+                      << " fErr=" << (fErr * 100.0) << "% impErr=" << (impErr * 100.0)
+                      << "% tauErr=" << (std::abs(tauMeas - tauExact) / tauExact * 100.0) << "%\n";
+            FF_CHECK(fErr < 0.015);
+            FF_CHECK(impErr < 0.005);
+            FF_CHECK(std::abs(tauMeas - tauExact) <= tauTol);
+        }
+    }
+
+    // (b) AudioEngine in physicsMode = true with SI Hertz Hammer on free-free Al 6061 plate
+    InstrumentSpec spec = getFactoryPresetByIndex(0).spec;
+    spec.bodyType = BodyGeneratorType::RectangularPlate;
+    spec.boundary = BoundaryCondition::FreeFree;
+    spec.lengthM = 0.45;
+    spec.widthM = 0.30;
+    spec.thicknessM = 0.005;
+    spec.archHeightM = 0.0;
+    spec.edgeTaperRatio = 1.0;
+    spec.ribCount = 0;
+    spec.ribs.clear();
+    spec.cavity.enabled = false;
+    spec.stringNetwork.enabled = false;
+    spec.material = getMaterialPreset(MaterialId::Aluminum6061);
+    spec.maxFemModes = 40;
+    spec.statisticalTailModes = 0;
+    spec.meshDensity = 12;
+
+    const MeshData mesh = buildParametricInstrumentMesh(spec);
+    const ModalSnapshot snap = SparseFemSolver::solve(mesh, spec);
+    FF_CHECK(snap.femModeCount >= 8);
+
+    int mLo = -1, mHi = -1;
+    for (int i = 0; i < static_cast<int>(snap.modes.size()); ++i) {
+        const auto& md = snap.modes[static_cast<size_t>(i)];
+        if (md.isCavityMode || md.isStatisticalTail || md.frequencyHz < 22.0) continue;
+        if (mLo < 0) mLo = i;
+        if (md.frequencyHz >= 2500.0 && md.frequencyHz <= 8000.0) {
+            mHi = i;
+        }
+    }
+    FF_CHECK(mLo >= 0 && mHi >= 0 && mHi != mLo);
+    const double fLo = snap.modes[static_cast<size_t>(mLo)].frequencyHz;
+    const double fHi = snap.modes[static_cast<size_t>(mHi)].frequencyHz;
+
+    // Pick a strike vertex where both fLo and fHi have strong participation, plus two vertices (vA, vB) for fLo ratio
+    int vStrike = -1, vA = -1, vB = -1;
+    double bestJoint = 0.0;
+    float bestLo = 0.0f;
+    const auto& dLo = snap.modes[static_cast<size_t>(mLo)].vertexNormalDisp;
+    const auto& dHi = snap.modes[static_cast<size_t>(mHi)].vertexNormalDisp;
+    for (int v = 0; v < static_cast<int>(dLo.size()); ++v) {
+        const double aLo = std::abs(static_cast<double>(dLo[static_cast<size_t>(v)]));
+        const double aHi = std::abs(static_cast<double>(dHi[static_cast<size_t>(v)]));
+        if (aLo * aHi > bestJoint) {
+            bestJoint = aLo * aHi;
+            vStrike = v;
+        }
+        if (static_cast<float>(aLo) > bestLo) {
+            bestLo = static_cast<float>(aLo);
+            vA = v;
+        }
+        if (aLo >= 0.30 && aLo <= 0.65 && vB < 0) {
+            vB = v;
+        }
+    }
+    FF_CHECK(vStrike >= 0 && vA >= 0 && vB >= 0 && vA != vB);
+
+    auto measureDftAt = [&](const std::vector<float>& buf, double freqHz) -> double {
+        const size_t N = buf.size();
+        const double wStep = 2.0 * kPi * freqHz / kSr;
+        double re = 0.0, im = 0.0;
+        for (size_t n = 0; n < N; ++n) {
+            const double hann = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(n) / static_cast<double>(N - 1)));
+            const double s = static_cast<double>(buf[n]) * hann;
+            re += s * std::cos(wStep * static_cast<double>(n));
+            im -= s * std::sin(wStep * static_cast<double>(n));
+        }
+        return std::hypot(re, im);
+    };
+
+    auto renderHammerStrike = [&](const dsp::PhysicalHammerSpec& hSpec, int vertexId,
+                                  std::vector<float>& monoOut, bool checkRt) -> int {
+        auto eng = std::make_unique<dsp::AudioEngine>();
+        eng->prepare(kSr);
+        eng->loadModalSnapshot(mesh, snap, spec);
+        SynthParams p;
+        p.physicsMode = true;
+        p.excitation = ExcitationType::Hammer;
+        p.stringMix = 0.0f;
+        p.strikeAngle = 0.0f;
+        p.pitchTracked = false;
+        p.masterGain = 0.5f;
+        eng->setSynthParams(p);
+        eng->setPhysicalHammerSpec(hSpec);
+
+        constexpr int kBlocks = 256;
+        monoOut.clear();
+        monoOut.reserve(static_cast<size_t>(kBlocks) * kBlock);
+        std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+
+        ff::test::ScopedRtGuard guard;
+        eng->strikeVertex(vertexId, 0.8f, 60);
+        for (int b = 0; b < kBlocks; ++b) {
+            eng->processBlock(outL.data(), outR.data(), kBlock);
+            for (int i = 0; i < kBlock; ++i) {
+                if (!std::isfinite(outL[i]) || !std::isfinite(outR[i])) return 1;
+                if (std::abs(outL[i]) >= 1.0f || std::abs(outR[i]) >= 1.0f) return 1;
+                monoOut.push_back(0.5f * (outL[i] + outR[i]));
+            }
+        }
+        if (checkRt && (guard.allocs() != 0 || guard.frees() != 0)) return 1;
+        return 0;
+    };
+
+    // 1. Velocity nonlinearity: v1 = 0.5 m/s vs v2 = 2.0 m/s with acrylic hammer (E = 3 GPa)
+    dsp::PhysicalHammerSpec acrylicSlow{0.012, 0.008, 3.0e9, 0.35, 0.5, 6.9e10, 0.33};
+    dsp::PhysicalHammerSpec acrylicFast{0.012, 0.008, 3.0e9, 0.35, 2.0, 6.9e10, 0.33};
+    std::vector<float> wSlow, wFast;
+    FF_CHECK(renderHammerStrike(acrylicSlow, vStrike, wSlow, true) == 0);
+    FF_CHECK(renderHammerStrike(acrylicFast, vStrike, wFast, true) == 0);
+
+    const double aLoSlow = measureDftAt(wSlow, fLo);
+    const double aLoFast = measureDftAt(wFast, fLo);
+    const double aHiSlow = measureDftAt(wSlow, fHi);
+    const double aHiFast = measureDftAt(wFast, fHi);
+    FF_CHECK(aLoSlow > 1e-4 && aHiSlow > 1e-5);
+    const double loRatio = aLoFast / aLoSlow;
+    const double hiRatio = aHiFast / aHiSlow;
+    const double loRatioDb = 20.0 * std::log10(loRatio);
+    std::cout << "[Hertz Engine] v 0.5->2.0 m/s: loRatio=" << loRatio << " (" << loRatioDb << " dB)"
+              << ", hiRatio=" << hiRatio << " (fLo=" << fLo << "Hz, fHi=" << fHi << "Hz)\n";
+    FF_CHECK(std::abs(loRatioDb - 20.0 * std::log10(4.0)) < 1.5);
+    FF_CHECK(hiRatio > loRatio * 1.05);
+
+    // 2. Hammer stiffness spectral brightness: steel (200 GPa) vs soft elastomer (20 MPa)
+    dsp::PhysicalHammerSpec steelTip{0.010, 0.006, 2.0e11, 0.30, 1.0, 6.9e10, 0.33};
+    dsp::PhysicalHammerSpec softTip{0.010, 0.006, 2.0e7, 0.45, 1.0, 6.9e10, 0.33};
+    std::vector<float> wSteel, wSoft;
+    FF_CHECK(renderHammerStrike(steelTip, vStrike, wSteel, false) == 0);
+    FF_CHECK(renderHammerStrike(softTip, vStrike, wSoft, false) == 0);
+    const double brightSteel = measureDftAt(wSteel, fHi) / std::max(measureDftAt(wSteel, fLo), 1e-9);
+    const double brightSoft = measureDftAt(wSoft, fHi) / std::max(measureDftAt(wSoft, fLo), 1e-9);
+    std::cout << "[Hertz Engine] Spectral tilt fHi/fLo: steel=" << brightSteel << ", soft=" << brightSoft << "\n";
+    FF_CHECK(brightSteel > brightSoft * 1.25);
+
+    // 3. Strike-position modal ratio at f0: uncoupled micro-striker limit vs active 2-way compliance
+    const double phiA = std::abs(static_cast<double>(dLo[static_cast<size_t>(vA)]));
+    const double phiB = std::abs(static_cast<double>(dLo[static_cast<size_t>(vB)]));
+
+    dsp::PhysicalHammerSpec microHammer{0.0002, 0.002, 1.0e10, 0.33, 1.0, 6.9e10, 0.33};
+    std::vector<float> wMicroA, wMicroB;
+    FF_CHECK(renderHammerStrike(microHammer, vA, wMicroA, false) == 0);
+    FF_CHECK(renderHammerStrike(microHammer, vB, wMicroB, false) == 0);
+    const double posErrDbMicro = 20.0 * std::log10(
+        (measureDftAt(wMicroA, fLo) / std::max(measureDftAt(wMicroB, fLo), 1e-12)) / (phiA / phiB));
+    std::cout << "[Hertz Engine] Strike-position f0 ratio (0.2g micro) err=" << posErrDbMicro << " dB\n";
+    FF_CHECK(std::abs(posErrDbMicro) < 0.35);
+
+    dsp::PhysicalHammerSpec heavyHammer{0.010, 0.006, 1.0e10, 0.33, 1.0, 6.9e10, 0.33};
+    std::vector<float> wHeavyA, wHeavyB;
+    FF_CHECK(renderHammerStrike(heavyHammer, vA, wHeavyA, false) == 0);
+    FF_CHECK(renderHammerStrike(heavyHammer, vB, wHeavyB, false) == 0);
+    const double posErrDbHeavy = 20.0 * std::log10(
+        (measureDftAt(wHeavyA, fLo) / std::max(measureDftAt(wHeavyB, fLo), 1e-12)) / (phiA / phiB));
+    std::cout << "[Hertz Engine] Strike-position f0 ratio (10g heavy) err=" << posErrDbHeavy << " dB\n";
+    FF_CHECK(posErrDbHeavy < posErrDbMicro - 0.3);
+
+    return 0;
+}
+
+static int testPhysicalRadiationStage4() {
+    constexpr int kBlock = 128;
+    constexpr double kSr = 48000.0;
+    constexpr double kPi = 3.14159265358979323846;
+
+    InstrumentSpec spec = getFactoryPresetByIndex(0).spec;
+    spec.bodyType = BodyGeneratorType::RectangularPlate;
+    spec.boundary = BoundaryCondition::FreeFree;
+    spec.lengthM = 0.40;
+    spec.widthM = 0.030;
+    spec.thicknessM = 0.005;
+    spec.ribCount = 0;
+    spec.ribs.clear();
+    spec.cavity.enabled = false;
+    spec.stringNetwork.enabled = false;
+    spec.material = getMaterialPreset(MaterialId::Aluminum6061);
+    spec.minFreqHz = 20.0;
+    spec.maxFemModes = 16;
+    spec.statisticalTailModes = 0;
+    spec.usePhysicalDamping = true;
+    spec.usePhysicalRadiation = true;
+    spec.useExplicitMicPositions = true;
+    spec.explicitMicLM = {0.0, 0.30, 0.0};        // 0 deg on-axis at 30 cm
+    spec.explicitMicRM = {0.0, 0.15, 0.259807621}; // 60 deg at 30 cm
+
+    const MeshData barMesh = buildSpecimenBar(spec.lengthM, spec.widthM, spec.thicknessM, 36, 2, 3);
+    FF_CHECK(static_cast<int>(barMesh.vertices.size()) <= dsp::kMaxSpatialSlots);
+    const ModalSnapshot barSnap = SparseFemSolver::solve(barMesh, spec);
+    FF_CHECK(barSnap.femModeCount >= 4);
+
+    double f0 = 0.0;
+    for (const auto& md : barSnap.modes) {
+        if (!md.isCavityMode && !md.isStatisticalTail && md.frequencyHz >= 20.0) {
+            f0 = md.frequencyHz;
+            break;
+        }
+    }
+    FF_CHECK(f0 > 80.0);
+
+    // Pick top-face center vertex (largest normal displacement around x~0, y=+h/2)
+    int centerVert = 0;
+    double bestScore = -1e9;
+    for (int v = 0; v < static_cast<int>(barMesh.vertices.size()); ++v) {
+        const Vec3& p = barMesh.vertices[static_cast<size_t>(v)];
+        if (p.y <= 0.0) continue;
+        const double distXZ = std::hypot(p.x, p.z);
+        const double score = -distXZ + p.y;
+        if (score > bestScore) {
+            bestScore = score;
+            centerVert = v;
+        }
+    }
+
+    auto eng = std::make_unique<dsp::AudioEngine>();
+    eng->prepare(kSr);
+    eng->loadModalSnapshot(barMesh, barSnap, spec);
+
+    SynthParams p;
+    p.physicsMode = true;
+    p.excitation = ExcitationType::Hammer;
+    p.stringMix = 0.0f;
+    p.strikeAngle = 0.0f;
+    p.pitchTracked = false;
+    p.masterGain = 0.5f;
+    eng->setSynthParams(p);
+
+    const dsp::PhysicalHammerSpec steelHammer{0.0041, 0.005, 2.0e11, 0.30, 1.0, spec.material.youngsModulusPa, spec.material.poissonRatio};
+    eng->setPhysicalHammerSpec(steelHammer);
+
+    constexpr int kBlocks = 512;
+    std::vector<float> bufL, bufR;
+    bufL.reserve(static_cast<size_t>(kBlocks) * kBlock);
+    bufR.reserve(static_cast<size_t>(kBlocks) * kBlock);
+    std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+    float peak = 0.0f;
+
+    ff::test::ScopedRtGuard guard;
+    eng->strikeVertex(centerVert, 0.8f, 60);
+    for (int b = 0; b < kBlocks; ++b) {
+        eng->processBlock(outL.data(), outR.data(), kBlock);
+        for (int i = 0; i < kBlock; ++i) {
+            FF_CHECK(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+            peak = std::max(peak, std::max(std::abs(outL[i]), std::abs(outR[i])));
+            bufL.push_back(outL[i]);
+            bufR.push_back(outR[i]);
+        }
+    }
+    FF_CHECK(guard.allocs() == 0 && guard.frees() == 0);
+    FF_CHECK(peak > 1e-4f && peak < 1.0f);
+
+    auto measureDftAt = [&](const std::vector<float>& buf, double freqHz) -> double {
+        const size_t N = buf.size();
+        const double wStep = 2.0 * kPi * freqHz / kSr;
+        double re = 0.0, im = 0.0;
+        for (size_t n = 0; n < N; ++n) {
+            const double hann = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(n) / static_cast<double>(N - 1)));
+            const double s = static_cast<double>(buf[n]) * hann;
+            re += s * std::cos(wStep * static_cast<double>(n));
+            im -= s * std::sin(wStep * static_cast<double>(n));
+        }
+        return std::hypot(re, im);
+    };
+
+    const double ampL = measureDftAt(bufL, f0);
+    const double ampR = measureDftAt(bufR, f0);
+    FF_CHECK(ampL > 1e-4 && ampR > 1e-4);
+    const double diffDb = 20.0 * std::log10(ampL / ampR);
+    const double errDb = diffDb - 20.0 * std::log10(2.0);
+    std::cout << "[Stage 4 Radiation] 5x30x400mm Al6061 bar f0=" << f0
+              << " Hz: 0deg/60deg=" << diffDb << " dB (expected 6.0206 dB, err=" << errDb << " dB)\n";
+    FF_CHECK(std::abs(errDb) < 0.5);
+
+    return 0;
+}
+
 int main() {
     FactoryPreset piano = getFactoryPresetByIndex(0);
     FactoryPreset bell = getFactoryPresetByIndex(1);
@@ -688,6 +1225,177 @@ int main() {
         }
         FF_CHECK(lateLoopEnergy > 1e-6);
     }
+
+    // Pillar 3: Physical Realism — Bell Lip vs Crown contrast, Directional strikeAngle, Stringless Pluck Scrape & Nonlin Cascade
+    {
+        auto eng = std::make_unique<dsp::AudioEngine>();
+        eng->prepare(48000.0);
+        FactoryPreset bell = getFactoryPresetByIndex(1); // Bronze Cathedral Bell
+        auto bellMesh = buildParametricInstrumentMesh(bell.spec);
+        auto bellSnap = SparseFemSolver::solve(bellMesh, bell.spec);
+        eng->loadModalSnapshot(bellMesh, bellSnap, bell.spec);
+
+        auto renderBellRms = [&](float strikeV, float angleDeg, ExcitationType exc,
+                                 float& outEarlyRms, float& outTailRms, std::vector<float>* outMono = nullptr) -> int {
+            eng->allNotesOff();
+            SynthParams p = bell.synth;
+            p.excitation = exc;
+            p.stringMix = 0.0f;
+            p.roomMix = 0.0f;
+            p.strikeU = 0.25f;
+            p.strikeV = strikeV;
+            p.strikeAngle = angleDeg;
+            p.surfaceTexture = 0.75f;
+            p.nonlinearity = 0.65f;
+            p.rollRate = 0.0f;
+            eng->setSynthParams(p);
+
+            double earlySq = 0.0, tailSq = 0.0;
+            int earlyN = 0, tailN = 0;
+            ff::test::ScopedRtGuard guard;
+            eng->noteOn(60, 0.90f);
+            for (int b = 0; b < 32; ++b) { // 32 * 128 = 4096 samples (~85 ms)
+                eng->processBlock(outL.data(), outR.data(), kBlock);
+                for (int i = 0; i < kBlock; ++i) {
+                    FF_CHECK(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+                    const float m = 0.5f * (outL[i] + outR[i]);
+                    if (outMono) outMono->push_back(m);
+                    if (b < 8) {
+                        earlySq += static_cast<double>(m) * m;
+                        earlyN++;
+                    } else if (b >= 16) {
+                        tailSq += static_cast<double>(m) * m;
+                        tailN++;
+                    }
+                }
+            }
+            FF_CHECK(guard.allocs() == 0 && guard.frees() == 0);
+            outEarlyRms = static_cast<float>(std::sqrt(earlySq / std::max(earlyN, 1)));
+            outTailRms = static_cast<float>(std::sqrt(tailSq / std::max(tailN, 1)));
+            return 0;
+        };
+
+        float lipEarly = 0.0f, lipTail = 0.0f;
+        float crownEarly = 0.0f, crownTail = 0.0f;
+        std::vector<float> normalWave, grazeWave;
+        normalWave.reserve(4096);
+        grazeWave.reserve(4096);
+        FF_CHECK(renderBellRms(0.05f, 5.0f, ExcitationType::Hammer, lipEarly, lipTail, &normalWave) == 0);
+        FF_CHECK(renderBellRms(0.98f, 5.0f, ExcitationType::Hammer, crownEarly, crownTail) == 0);
+        std::cout << "[RT] Bell spatial contrast: lipRms=" << lipTail << ", crownRms=" << crownTail << "\n";
+        FF_CHECK(lipTail > crownTail * 2.2f);
+
+        float grazeEarly = 0.0f, grazeTail = 0.0f;
+        FF_CHECK(renderBellRms(0.05f, 78.0f, ExcitationType::Hammer, grazeEarly, grazeTail, &grazeWave) == 0);
+        double dirDiffSq = 0.0;
+        for (size_t i = 0; i < normalWave.size() && i < grazeWave.size(); ++i) {
+            const double d = static_cast<double>(normalWave[i]) - static_cast<double>(grazeWave[i]);
+            dirDiffSq += d * d;
+        }
+        FF_CHECK(dirDiffSq > 1e-2);
+
+        float pluckEarly = 0.0f, pluckTail = 0.0f;
+        FF_CHECK(renderBellRms(0.15f, 65.0f, ExcitationType::Pluck, pluckEarly, pluckTail) == 0);
+        std::cout << "[RT] Stringless Bell Pluck scrape: early=" << pluckEarly << ", tail=" << pluckTail
+                  << " (vs Hammer tail=" << lipTail << ")\n";
+        FF_CHECK(pluckEarly > 1e-4f);
+        FF_CHECK(pluckTail < lipTail * 0.65f);
+    }
+
+    // Pillar 2: Corpus-style 3D Resonator FX — zero-alloc, passivity, dry passthrough & wet resonance tail
+    {
+        auto eng = std::make_unique<dsp::AudioEngine>();
+        eng->prepare(48000.0);
+        FactoryPreset guitar = getFactoryPresetByIndex(7);
+        FactoryPreset bell = getFactoryPresetByIndex(1);
+        auto gMesh = buildParametricInstrumentMesh(guitar.spec);
+        auto gSnap = SparseFemSolver::solve(gMesh, guitar.spec);
+        auto bMesh = buildParametricInstrumentMesh(bell.spec);
+        auto bSnap = SparseFemSolver::solve(bMesh, bell.spec);
+        eng->loadModalSnapshot(bMesh, bSnap, bell.spec);
+
+        std::vector<float> inL(kBlock, 0.0f), inR(kBlock, 0.0f);
+        SynthParams fxP = bell.synth;
+        fxP.fxMix = 0.0f;
+        fxP.fxInputGain = 1.0f;
+        fxP.fxInputHpf = 80.0f;
+        eng->setSynthParams(fxP);
+
+        // 1. Dry passthrough at fxMix == 0.0
+        for (int i = 0; i < kBlock; ++i) {
+            inL[i] = 0.25f * std::sin(2.0f * 3.14159265f * 220.0f * static_cast<float>(i) / 48000.0f);
+            inR[i] = -0.20f * std::sin(2.0f * 3.14159265f * 330.0f * static_cast<float>(i) / 48000.0f);
+        }
+        {
+            ff::test::ScopedRtGuard guard;
+            eng->processEffectBlock(inL.data(), inR.data(), outL.data(), outR.data(), kBlock);
+            FF_CHECK(guard.allocs() == 0 && guard.frees() == 0);
+        }
+        float dryDiff = 0.0f;
+        for (int i = 0; i < kBlock; ++i) {
+            dryDiff = std::max(dryDiff, std::abs(outL[i] - inL[i]));
+            dryDiff = std::max(dryDiff, std::abs(outR[i] - inR[i]));
+        }
+        FF_CHECK(dryDiff < 1e-5f);
+
+        // 2. Wet resonance tail after impulse stops (fxMix == 1.0) + MIDI retuning + live bank hot-swap
+        fxP.fxMix = 1.0f;
+        fxP.nonlinearity = 0.45f;
+        eng->setSynthParams(fxP);
+        float fxPeak = 0.0f;
+        double wetTailSq = 0.0;
+        {
+            ff::test::ScopedRtGuard guard;
+            for (int b = 0; b < 60; ++b) {
+                std::fill(inL.begin(), inL.end(), 0.0f);
+                std::fill(inR.begin(), inR.end(), 0.0f);
+                if (b == 0) {
+                    inL[0] = 0.65f; inR[0] = 0.65f;
+                    inL[1] = 0.35f; inR[1] = 0.35f;
+                } else if (b >= 15 && b < 35) {
+                    // Continuous stereo excitation + MIDI sidechain retuning
+                    for (int i = 0; i < kBlock; ++i) {
+                        const float t = static_cast<float>((b - 15) * kBlock + i) / 48000.0f;
+                        inL[i] = 0.18f * std::sin(2.0f * 3.14159265f * 440.0f * t);
+                        inR[i] = 0.18f * std::cos(2.0f * 3.14159265f * 440.0f * t);
+                    }
+                }
+                if (b == 20) eng->noteOn(67, 0.8f); // MIDI pitch sidechain change
+                if (b == 45) eng->noteOff(67);
+                eng->processEffectBlock(inL.data(), inR.data(), outL.data(), outR.data(), kBlock);
+                for (int i = 0; i < kBlock; ++i) {
+                    FF_CHECK(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+                    fxPeak = std::max(fxPeak, std::max(std::abs(outL[i]), std::abs(outR[i])));
+                    if (b >= 5 && b < 15) {
+                        wetTailSq += static_cast<double>(outL[i]) * outL[i];
+                    }
+                }
+            }
+            FF_CHECK(guard.allocs() == 0 && guard.frees() == 0);
+        }
+        // Hot-swap modal bank mid-effect stream -> zero allocs & finite bounded output
+        eng->loadModalSnapshot(gMesh, gSnap, guitar.spec);
+        {
+            ff::test::ScopedRtGuard guard;
+            std::fill(inL.begin(), inL.end(), 0.0f);
+            std::fill(inR.begin(), inR.end(), 0.0f);
+            for (int b = 0; b < 20; ++b) {
+                eng->processEffectBlock(inL.data(), inR.data(), outL.data(), outR.data(), kBlock);
+                for (int i = 0; i < kBlock; ++i) {
+                    FF_CHECK(std::isfinite(outL[i]) && std::isfinite(outR[i]));
+                    fxPeak = std::max(fxPeak, std::max(std::abs(outL[i]), std::abs(outR[i])));
+                }
+            }
+            FF_CHECK(guard.allocs() == 0 && guard.frees() == 0);
+        }
+        std::cout << "[RT] Resonator FX peak=" << fxPeak << ", wetTailSq=" << wetTailSq << "\n";
+        FF_CHECK(fxPeak > 0.01f && fxPeak <= 0.96f);
+        FF_CHECK(wetTailSq > 1e-4);
+    }
+
+    FF_CHECK(testPhysicsModeInvariants() == 0);
+    FF_CHECK(testPhysicalHertzHammer() == 0);
+    FF_CHECK(testPhysicalRadiationStage4() == 0);
 
     std::cout << "[PASS] RT Audio zero-alloc & passivity test passed (percPeak=" << maxAbs
               << ", windPeak=" << windPeak

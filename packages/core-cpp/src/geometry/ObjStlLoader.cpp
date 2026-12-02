@@ -15,6 +15,9 @@ struct RawTri {
 };
 
 int addHexAs6Tets(MeshData& mesh, const std::array<int, 8>& c) {
+    HexElementData hex;
+    for (int i = 0; i < 8; ++i) hex.v[i] = c[static_cast<size_t>(i)];
+    mesh.hexes.push_back(hex);
     static constexpr int kTets[6][4] = {
         {0, 1, 3, 7}, {0, 1, 7, 5}, {0, 4, 5, 7},
         {0, 4, 7, 6}, {0, 2, 6, 7}, {0, 2, 3, 7}

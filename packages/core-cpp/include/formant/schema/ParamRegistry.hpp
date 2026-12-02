@@ -30,7 +30,13 @@ enum class ParamId : int {
     SamplerAttack = 19,
     SamplerRelease = 20,
     SamplerLoop = 21,
-    Count = 22
+    StrikeAngle = 22,
+    SurfaceTexture = 23,
+    FxMix = 24,
+    FxInputGain = 25,
+    FxInputHpf = 26,
+    PhysicsMode = 27,
+    Count = 28
 };
 
 struct ParamDescriptor {
@@ -67,7 +73,13 @@ inline const std::array<ParamDescriptor, static_cast<size_t>(ParamId::Count)>& g
         {ParamId::SamplerRoot,     "samplerRoot",     "Sampler Root",     36.0f, 84.0f, 60.0f, false, true},
         {ParamId::SamplerAttack,   "samplerAttack",   "Sampler Attack",   0.001f, 0.5f, 0.004f},
         {ParamId::SamplerRelease,  "samplerRelease",  "Sampler Release",  0.02f, 3.0f, 0.45f},
-        {ParamId::SamplerLoop,     "samplerLoop",     "Sampler Loop",     0.0f, 1.0f, 0.0f, true, true}
+        {ParamId::SamplerLoop,     "samplerLoop",     "Sampler Loop",     0.0f, 1.0f, 0.0f, true, true},
+        {ParamId::StrikeAngle,     "strikeAngle",     "Strike Angle",     0.0f, 85.0f, 12.0f},
+        {ParamId::SurfaceTexture,  "surfaceTexture",  "Surface Texture",  0.0f, 1.0f, 0.45f},
+        {ParamId::FxMix,           "fxMix",           "Resonator Mix",    0.0f, 1.0f, 0.65f},
+        {ParamId::FxInputGain,     "fxInputGain",     "Input Drive",      0.0f, 2.0f, 1.0f},
+        {ParamId::FxInputHpf,      "fxInputHpf",      "Input HPF",        20.0f, 2000.0f, 60.0f},
+        {ParamId::PhysicsMode,     "physicsMode",     "Physics Mode",     0.0f, 1.0f, 0.0f, true, true}
     }};
     return kParams;
 }
@@ -113,6 +125,12 @@ inline void applyParamToSynth(SynthParams& s, ParamId id, float v) {
         case ParamId::SamplerAttack: s.samplerAttack = v < 0.001f ? 0.001f : (v > 0.5f ? 0.5f : v); break;
         case ParamId::SamplerRelease: s.samplerRelease = v < 0.02f ? 0.02f : (v > 3.0f ? 3.0f : v); break;
         case ParamId::SamplerLoop: s.samplerLoop = (v >= 0.5f); break;
+        case ParamId::StrikeAngle: s.strikeAngle = v < 0.0f ? 0.0f : (v > 85.0f ? 85.0f : v); break;
+        case ParamId::SurfaceTexture: s.surfaceTexture = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); break;
+        case ParamId::FxMix: s.fxMix = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); break;
+        case ParamId::FxInputGain: s.fxInputGain = v < 0.0f ? 0.0f : (v > 2.0f ? 2.0f : v); break;
+        case ParamId::FxInputHpf: s.fxInputHpf = v < 20.0f ? 20.0f : (v > 2000.0f ? 2000.0f : v); break;
+        case ParamId::PhysicsMode: s.physicsMode = (v >= 0.5f); break;
         case ParamId::Count: break;
     }
 }

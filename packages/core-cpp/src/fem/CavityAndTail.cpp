@@ -8,6 +8,52 @@
 
 namespace ff {
 
+namespace {
+
+std::vector<float> computeVertexFemMobility(const MeshData& mesh, const ModalSnapshot& snapshot) {
+    const size_t nv = mesh.vertices.size();
+    std::vector<float> mob(nv, 0.0f);
+    if (nv == 0) return mob;
+
+    bool hasFem = false;
+    float maxMob = 0.0f;
+    for (const auto& m : snapshot.modes) {
+        if (m.isCavityMode || m.isStatisticalTail) continue;
+        hasFem = true;
+        for (size_t i = 0; i < nv; ++i) {
+            if (i < mesh.pinnedVertices.size() && mesh.pinnedVertices[i] != 0) {
+                mob[i] = 0.0f;
+                continue;
+            }
+            float d = (i < m.vertexNormalDisp.size()) ? std::abs(m.vertexNormalDisp[i]) : 0.0f;
+            if (i < m.vertexDisp3D.size()) {
+                const auto& u = m.vertexDisp3D[i];
+                const float mag3 = std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z);
+                d = std::max(d, mag3);
+            }
+            if (d > mob[i]) mob[i] = d;
+            if (mob[i] > maxMob) maxMob = mob[i];
+        }
+    }
+
+    if (!hasFem || maxMob <= 1e-9f) {
+        for (size_t i = 0; i < nv; ++i) {
+            const bool pinned = (i < mesh.pinnedVertices.size() && mesh.pinnedVertices[i] != 0);
+            mob[i] = pinned ? 0.0f : 1.0f;
+        }
+        return mob;
+    }
+
+    const float invMax = 1.0f / maxMob;
+    for (size_t i = 0; i < nv; ++i) {
+        const bool pinned = (i < mesh.pinnedVertices.size() && mesh.pinnedVertices[i] != 0);
+        mob[i] = pinned ? 0.0f : std::clamp(mob[i] * invMax, 0.0f, 1.0f);
+    }
+    return mob;
+}
+
+} // namespace
+
 void appendHelmholtzCavityMode(const MeshData& mesh,
                                const InstrumentSpec& spec,
                                ModalSnapshot& snapshot) {
@@ -21,6 +67,7 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
     double L_eff = std::max(spec.cavity.neckLengthM, 0.004) + 1.65 * r;
 
     const size_t nv = mesh.vertices.size();
+    const std::vector<float> mob = computeVertexFemMobility(mesh, snapshot);
     const bool threeBodyBox =
         spec.bodyType == BodyGeneratorType::AcousticGuitarBody ||
         spec.bodyType == BodyGeneratorType::ArchedViolinBody ||
@@ -98,7 +145,7 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
                     double u = mesh.uvCoords[i][0];
                     double v = mesh.uvCoords[i][1];
                     double wPlate = std::sin(kPi * u) * std::sin(kPi * v);
-                    disp[i] = static_cast<float>(holeWeight * wHole + plateWeight * wPlate);
+                    disp[i] = static_cast<float>(holeWeight * wHole + plateWeight * wPlate) * mob[i];
                 }
                 return disp;
             };
@@ -154,7 +201,7 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
         for (size_t i = 0; i < nv; ++i) {
             double du = mesh.uvCoords[i][0] - spec.cavity.soundholeU;
             double dv = mesh.uvCoords[i][1] - spec.cavity.soundholeV;
-            double w = std::exp(-(du * du + dv * dv) / 0.14);
+            double w = std::exp(-(du * du + dv * dv) / 0.14) * static_cast<double>(mob[i]);
             cav.vertexNormalDisp[i] = static_cast<float>(w);
             cav.vertexDisp3D[i] = {
                 static_cast<float>(mesh.normals[i].x * w * 0.4),
@@ -188,7 +235,7 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
 
         for (size_t i = 0; i < nv; ++i) {
             double coord = alongU ? mesh.uvCoords[i][0] : mesh.uvCoords[i][1];
-            float p = static_cast<float>(std::cos(kPi * coord) * 0.65);
+            float p = static_cast<float>(std::cos(kPi * coord) * 0.65) * mob[i];
             stMode.vertexNormalDisp[i] = p;
         }
         snapshot.modes.push_back(std::move(stMode));
@@ -216,6 +263,7 @@ void appendWeylStatisticalTail(const MeshData& mesh,
     if (fStart >= fEnd) return;
 
     const size_t nv = mesh.vertices.size();
+    const std::vector<float> mob = computeVertexFemMobility(mesh, snapshot);
     uint32_t rng = 0x9E3779B9u;
     auto nextRand = [&]() -> double {
         rng ^= rng << 13;
@@ -255,7 +303,7 @@ void appendWeylStatisticalTail(const MeshData& mesh,
         for (size_t v = 0; v < nv; ++v) {
             float u = mesh.uvCoords[v][0];
             float w = mesh.uvCoords[v][1];
-            float val = static_cast<float>(std::sin(kx * u + ph) * std::cos(kz * w - ph) * 0.45);
+            float val = static_cast<float>(std::sin(kx * u + ph) * std::cos(kz * w - ph) * 0.45) * mob[v];
             tail.vertexNormalDisp[v] = val;
         }
 

@@ -11,6 +11,8 @@ constexpr int kMaxModes = 160;
 constexpr int kMaxSpatialSlots = 512;
 constexpr int kMaxMeshVertices = 4096;
 constexpr int kUvGridSize = 16; // 16x16 = 256 UV lookup cells
+constexpr uint8_t kModeFlagCavity = 1u;
+constexpr uint8_t kModeFlagTail = 2u;
 
 // Pre-allocated, immutable-while-active modal bank consumed lock-free by the audio thread.
 struct alignas(16) ModalBankData {
@@ -19,15 +21,26 @@ struct alignas(16) ModalBankData {
     int numSpatialSlots = 0;
     int bridgeSlot = 0;
     double meanFreqHz = 220.0;
+    float globalMaxGain = 1.0f;
+    float physGlobalMaxGain = 1.0f;
+    float surfaceRoughness = 0.5f;
+    float surfaceHardness = 0.5f;
+    float bodyYoungsModulusPa = 6.9e10f;
+    float bodyPoissonRatio = 0.33f;
+    uint8_t isAxisymmetric = 0;
 
     std::array<float, kMaxModes> freqHz{};
     std::array<float, kMaxModes> dampingRate{};
     std::array<float, kMaxModes> leftGain{};
     std::array<float, kMaxModes> rightGain{};
     std::array<float, kMaxModes> bridgeGain{};
+    std::array<float, kMaxModes> eigenvectorScale{};
+    std::array<uint8_t, kMaxModes> modeFlags{};
 
-    // Spatial modal weights: [slot * kMaxModes + mode]
+    // Spatial modal weights: [slot * kMaxModes + mode] (Normal + 2 orthonormal tangent axes)
     std::array<float, kMaxSpatialSlots * kMaxModes> spatialGains{};
+    std::array<float, kMaxSpatialSlots * kMaxModes> spatialGainsT1{};
+    std::array<float, kMaxSpatialSlots * kMaxModes> spatialGainsT2{};
     // Maps any mesh vertexId (0..numVertices-1) to a spatial slot (0..numSpatialSlots-1)
     std::array<uint16_t, kMaxMeshVertices> vertexToSlot{};
     // 16x16 UV grid cell -> spatial slot for continuous (strikeU, strikeV) addressing
@@ -48,6 +61,8 @@ struct alignas(16) VoiceModalBank {
     alignas(16) std::array<float, kMaxModes> excGain{};
     alignas(16) std::array<float, kMaxModes> outL{};
     alignas(16) std::array<float, kMaxModes> outR{};
+    alignas(16) std::array<float, kMaxModes> physDispW{};
+    alignas(16) std::array<float, kMaxModes> physVelW{};
 
     void clearState() noexcept {
         re.fill(0.0f);
