@@ -21,8 +21,9 @@ FormantForge is an acoustic luthier's bench inside a dark anechoic measurement s
 | `--text-muted` | `#566a85` | Sub-captions & inactive scale ticks |
 
 ## Typography
-- **UI Sans**: `"Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif` — clean, restrained operational labeling.
-- **Telemetry / Numeric**: `"JetBrains Mono", "SF Mono", ui-monospace, monospace` with `font-variant-numeric: tabular-nums` strictly for frequencies (Hz), solve times (ms), dB meters, and parameter readouts.
+- **Display / Wordmark**: `"STIX Two Text", "STIX Two Math", "New York", "Times New Roman", Georgia, serif` (weight `600`, `Forge` in `600 italic` cyan with subtle glow) — scholarly, precision acoustic-luthier serif identity for the `FormantForge` wordmark and HUD instrument titles.
+- **UI Sans & Numeric Telemetry**: `"IBM Plex Sans", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif` — clean, restrained operational labeling across English and Japanese, using `font-variant-numeric: tabular-nums` for frequencies (Hz), solve times (ms), dB meters, and parameter readouts without AI-dashboard monospace clichés.
+- **Math / Physical Symbols**: `"STIX Two Text", "STIX Two Math", "Cambria Math", Georgia, serif` (500 italic) for physical constants and loss parameters (e.g. `f₀`, `c`, `Z`, `E`, `ρ`, `α`).
 
 ## Layout & Surface Rules
 1. **Viewport-First Hierarchy**: The 3D acoustic instrument occupies the dominant center stage at ≥55% of viewport area. Controls frame the instrument without obscuring it.

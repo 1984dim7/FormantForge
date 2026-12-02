@@ -75,3 +75,4 @@ Done:
     - `volcanic-obsidian-flute` (1092 DOF): Native `30.4 ms` / WASM solve `39.3 ms` (`42.3 ms` wall)
     - `dreadnought-acoustic-guitar` (1008 DOF): Native `24.4 ms` / WASM solve `35.6 ms` (`42.8 ms` wall)
     - `workshop-outline-shell` (492 DOF): WASM solve `16.1 ms` (`19.3 ms` wall) — safely within 100 ms live-drag budget; A15 physical iOS hardware measurements remain pending device profiling.
+  - Update 2026-11-30: the solid presets moved from P1 tetrahedra to bricks with incompatible modes, with finer default meshes. Bell and bowl are now 2160 DOF (native solve about `150 ms` and `108 ms`), the flute 3312 DOF (`163 ms`), marimba and glockenspiel 612 DOF (`25 ms` and `21 ms`). The WASM and iOS numbers above for bell, bowl and flute are from the old meshes and have not been re-measured; expect roughly 1.5 to 3 times the native time. Shell presets are unchanged.

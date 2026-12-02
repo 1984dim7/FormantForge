@@ -1,0 +1,21 @@
+// Specimen description for formant_measure: a strip of spruce with the grain along its length.
+// Wood: give the modulus along the grain (a guess is fine: the measurement will tell what it is), and weigh it.
+// Lengths in millimetres, mass in grams. Comments are allowed.
+{
+  "name": "spruce-bar-example",
+  "shape": "bar",
+
+  "length_mm": 400.0,
+  "width_mm": 30.0,
+  "thickness_mm": 10.0,
+  "mass_g": 51.6,
+
+  // Start from the spruce preset and override what you know. transverse_ratio is E across the grain / E along it.
+  "material": { "preset": "spruce", "youngs_modulus_GPa": 12.5 },
+
+  "strike": { "along_length": 0.4, "across_width": 0.5 },
+
+  "uncertainty": { "length_mm": 0.5, "width_mm": 0.2, "thickness_mm": 0.05, "mass_g": 0.2 },
+
+  "notes": "air-dry, about 12% moisture; weigh again after the measurement"
+}

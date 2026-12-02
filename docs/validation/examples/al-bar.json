@@ -1,0 +1,24 @@
+// Specimen description for formant_measure: a flat aluminium bar. Copy this file, change the numbers to what you measured.
+// Comments like this one are allowed. Lengths in millimetres, mass in grams.
+{
+  "name": "al-bar-example",
+  "shape": "bar",
+
+  "length_mm": 300.0,
+  "width_mm": 25.0,
+  "thickness_mm": 3.0,
+  "mass_g": 60.7,
+
+  // Material: a name (aluminium, steel, spruce, bronze, rosewood, grenadilla, glass, titanium), or an object that starts
+  // from a name and overrides some numbers:
+  //   "material": { "preset": "aluminium", "youngs_modulus_GPa": 69.0, "poisson_ratio": 0.33 }
+  "material": "aluminium",
+
+  // Where the bar was hit, as a fraction of its length from one end and of its width from one edge.
+  "strike": { "along_length": 0.5, "across_width": 0.5 },
+
+  // How far off the measured numbers can be (one standard deviation). Used for the error bars of the predicted frequencies.
+  "uncertainty": { "length_mm": 0.3, "width_mm": 0.2, "thickness_mm": 0.03, "mass_g": 0.2 },
+
+  "notes": "resting on two foam strips at 0.224 L from each end"
+}

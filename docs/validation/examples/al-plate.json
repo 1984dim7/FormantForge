@@ -1,0 +1,20 @@
+// Specimen description for formant_measure: a thin square aluminium plate lying on soft foam (free edges).
+// Lengths in millimetres, mass in grams. Comments are allowed.
+{
+  "name": "al-plate-example",
+  "shape": "plate",
+
+  "length_mm": 200.0,
+  "width_mm": 200.0,
+  "thickness_mm": 2.0,
+  "mass_g": 216.0,
+
+  "material": "aluminium",
+
+  // Hit near a corner, away from every nodal line, so that as many modes as possible ring.
+  "strike": { "along_length": 0.2, "across_width": 0.3 },
+
+  "uncertainty": { "length_mm": 0.3, "width_mm": 0.3, "thickness_mm": 0.02, "mass_g": 0.5 },
+
+  "notes": "on a 30 mm slab of soft foam"
+}
