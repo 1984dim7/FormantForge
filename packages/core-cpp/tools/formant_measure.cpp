@@ -14,6 +14,11 @@
 #include "formant/analysis/SpecimenModel.hpp"
 #include "formant/analysis/SyntheticImpact.hpp"
 #include "formant/analysis/WavIo.hpp"
+#include "formant/dsp/AudioEngine.hpp"
+#include "formant/fem/AcousticRadiation.hpp"
+#include "formant/fem/SparseFemSolver.hpp"
+#include "formant/geometry/ObjStlLoader.hpp"
+#include "formant/schema/ParamRegistry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +29,8 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -316,7 +323,8 @@ std::string analysisJson(const ImpactAnalysis& an, const std::string& wavPath) {
                     num(an.durationSec) + ", \"onsetSec\": " + num(an.onsetSec) + ", \"noiseFloorDbfs\": " + num(an.noiseFloorDbfs) + "},\n  \"modes\": [\n";
     for (size_t i = 0; i < an.modes.size(); ++i) {
         const auto& m = an.modes[i];
-        j += "    {\"frequencyHz\": " + num(m.frequencyHz) + ", \"levelDb\": " + num(m.levelDb) + ", \"peakSnrDb\": " + num(m.peakSnrDb) +
+        j += "    {\"frequencyHz\": " + num(m.frequencyHz) + ", \"levelDb\": " + num(m.levelDb) +
+             ", \"amplitude\": " + num(m.amplitude) + ", \"peakSnrDb\": " + num(m.peakSnrDb) +
              ", \"decayValid\": " + (m.decayValid ? "true" : "false") + ", \"sigma\": " + num(m.sigma) + ", \"zeta\": " + num(m.zeta) +
              ", \"t60Sec\": " + num(m.t60Sec) + ", \"beating\": " + (m.beating ? "true" : "false") + ", \"stationary\": " + (m.stationary ? "true" : "false") +
              ", \"note\": \"" + jsonEscape(m.note) + "\"}" + (i + 1 < an.modes.size() ? ",\n" : "\n");
@@ -411,7 +419,8 @@ int usage(int code) {
         "  formant_measure analyze <recording.wav>                    frequencies and decay of every ringing mode\n"
         "  formant_measure compare <recording.wav> <specimen.json>    the same, matched with the FEM prediction\n"
         "  formant_measure predict <specimen.json>                    the FEM prediction alone\n"
-        "  formant_measure synth   <specimen.json> <out.wav>          an ideal recording made from the prediction (to try the procedure)\n\n"
+        "  formant_measure synth   <specimen.json> <out.wav>          an ideal recording made from the prediction (to try the procedure)\n"
+        "  formant_measure render-obj <mesh.obj> <out.wav>            solve a 3D OBJ mesh with Stage 2-4 physics and render WAV\n\n"
         "options\n"
         "  --json FILE       write the result as JSON            --svg FILE      write a picture of the spectrum with the peaks\n"
         "  --channel N       use one channel of the WAV (from 0)  --fmin HZ --fmax HZ   frequency range searched (default 60 Hz to 20 kHz)\n"
@@ -582,6 +591,209 @@ int cmdSynth(const Args& a) {
     return 0;
 }
 
+bool parseVec3Arg(const std::string& s, Vec3& out) {
+    return std::sscanf(s.c_str(), "%lf,%lf,%lf", &out.x, &out.y, &out.z) == 3;
+}
+
+MaterialId materialIdOrSteel(const std::string& name) {
+    if (name == "aluminium" || name == "aluminum") return MaterialId::Aluminum6061;
+    if (name == "bronze") return MaterialId::CastBronze;
+    if (name == "spruce") return MaterialId::SitkaSpruce;
+    if (name == "rosewood") return MaterialId::Rosewood;
+    if (name == "glass" || name == "crystal") return MaterialId::OpticalCrystal;
+    if (name == "titanium") return MaterialId::TitaniumGrade5;
+    if (name == "gold") return MaterialId::PureGold24K;
+    return MaterialId::SpringSteel;
+}
+
+int cmdRenderObj(const Args& a) {
+    if (a.positional.size() != 2) return usage(2);
+    const std::string objPath = a.positional[0];
+    const std::string wavPath = a.positional[1];
+
+    std::string objBytes;
+    std::string err;
+    if (!readText(objPath, objBytes, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str());
+        return 1;
+    }
+
+    const double sizeM = a.num("size-m", 0.25);
+    const int voxelRes = static_cast<int>(a.num("voxel-res", 14));
+    MeshData mesh;
+    if (!loadObjOrStlFromMemory(reinterpret_cast<const uint8_t*>(objBytes.data()), objBytes.size(), objPath,
+                                sizeM, voxelRes, BoundaryCondition::FreeFree, mesh, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str());
+        return 1;
+    }
+
+    Vec3 strikePos = mesh.bbox.center();
+    if (a.has("strike") && !parseVec3Arg(a.str("strike"), strikePos)) {
+        std::fprintf(stderr, "error: --strike for render-obj expects x,y,z\n");
+        return 1;
+    }
+    Vec3 micOffset{0.0, 0.30, 0.0};
+    if (a.has("mic") && !parseVec3Arg(a.str("mic"), micOffset)) {
+        std::fprintf(stderr, "error: --mic expects x,y,z\n");
+        return 1;
+    }
+
+    const Vec3 bboxSize = mesh.bbox.size();
+    InstrumentSpec spec;
+    spec.bodyType = BodyGeneratorType::RectangularPlate;
+    spec.boundary = BoundaryCondition::FreeFree;
+    spec.lengthM = std::max(bboxSize.x, 0.01);
+    spec.widthM = std::max(bboxSize.z, 0.01);
+    spec.thicknessM = std::max(std::min({bboxSize.x, bboxSize.y, bboxSize.z}), 0.002);
+    spec.ribCount = 0;
+    spec.ribs.clear();
+    spec.cavity.enabled = false;
+    spec.stringNetwork.enabled = false;
+    spec.maxFemModes = static_cast<int>(a.num("modes", 32));
+    spec.statisticalTailModes = 0;
+    spec.minFreqHz = 20.0;
+    spec.maxFreqHz = 18000.0;
+    spec.usePhysicalDamping = true;
+    spec.usePhysicalRadiation = true;
+    spec.useExplicitMicPositions = true;
+    spec.explicitMicLM = {micOffset.x, micOffset.y, micOffset.z};
+    spec.explicitMicRM = {micOffset.x, micOffset.y, micOffset.z};
+    spec.material = getMaterialPreset(materialIdOrSteel(a.str("material", "steel")));
+
+    const ModalSnapshot snap = SparseFemSolver::solve(mesh, spec);
+    if (snap.modes.empty()) {
+        std::fprintf(stderr, "error: SparseFemSolver returned no modes for %s\n", objPath.c_str());
+        return 1;
+    }
+
+    int strikeVert = 0;
+    double bestDistSq = 1e30;
+    for (int i = 0; i < static_cast<int>(mesh.vertices.size()); ++i) {
+        const double d2 = (mesh.vertices[static_cast<size_t>(i)] - strikePos).normSq();
+        if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            strikeVert = i;
+        }
+    }
+
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlock = 128;
+    const double seconds = std::clamp(a.num("seconds", 2.5), 0.2, 10.0);
+    const int totalFrames = static_cast<int>(std::lround(seconds * kSampleRate));
+
+    auto eng = std::make_unique<dsp::AudioEngine>();
+    eng->prepare(kSampleRate);
+    eng->loadModalSnapshot(mesh, snap, spec);
+
+    SynthParams sp;
+    sp.physicsMode = true;
+    sp.excitation = ExcitationType::Hammer;
+    sp.stringMix = 0.0f;
+    sp.strikeAngle = 0.0f;
+    sp.pitchTracked = false;
+    sp.masterGain = 0.8f;
+    eng->setSynthParams(sp);
+
+    const dsp::PhysicalHammerSpec hammer{
+        0.005, 0.003, 2.0e11, 0.30, 1.0, spec.material.youngsModulusPa, spec.material.poissonRatio};
+    eng->setPhysicalHammerSpec(hammer);
+
+    std::vector<double> mono(static_cast<size_t>(totalFrames), 0.0);
+    std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+    eng->strikeVertex(strikeVert, 0.8f, 60);
+
+    double peak = 0.0;
+    for (int pos = 0; pos < totalFrames; pos += kBlock) {
+        const int n = std::min(kBlock, totalFrames - pos);
+        eng->processBlock(outL.data(), outR.data(), n);
+        for (int i = 0; i < n; ++i) {
+            const double m = 0.5 * (static_cast<double>(outL[i]) + static_cast<double>(outR[i]));
+            mono[static_cast<size_t>(pos + i)] = m;
+            peak = std::max(peak, std::abs(m));
+        }
+    }
+    if (peak > 1e-12) {
+        const double gain = 0.75 / peak;
+        for (double& s : mono) s *= gain;
+    }
+    if (!writeWavMono(wavPath, mono, static_cast<int>(kSampleRate), 24, err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str());
+        return 1;
+    }
+
+    if (a.has("json")) {
+        struct MicEntry {
+            int id = 0;
+            Vec3 pos{};
+        };
+        std::vector<MicEntry> mics;
+        if (a.has("mics")) {
+            std::string csv;
+            if (!readText(a.str("mics"), csv, err)) {
+                std::fprintf(stderr, "error: %s\n", err.c_str());
+                return 1;
+            }
+            std::istringstream iss(csv);
+            std::string line;
+            while (std::getline(iss, line)) {
+                if (line.empty() || line[0] == '#') continue;
+                MicEntry me;
+                if (std::sscanf(line.c_str(), "%d,%lf,%lf,%lf", &me.id, &me.pos.x, &me.pos.y, &me.pos.z) == 4) {
+                    mics.push_back(me);
+                }
+            }
+        }
+        if (mics.empty()) {
+            mics.push_back({0, mesh.bbox.center() + micOffset});
+        }
+
+        const RadiationPatchData patches = precomputeRadiationPatches(mesh);
+        const Vec3 bMin = mesh.bbox.min;
+        const Vec3 bMax = mesh.bbox.max;
+        const Vec3 sv = mesh.vertices[static_cast<size_t>(strikeVert)];
+
+        std::string j = "{\n";
+        j += "  \"obj\": \"" + jsonEscape(objPath) + "\",\n";
+        j += "  \"wav\": \"" + jsonEscape(wavPath) + "\",\n";
+        j += "  \"vertices\": " + std::to_string(mesh.vertices.size()) +
+             ", \"tets\": " + std::to_string(mesh.tets.size()) +
+             ", \"dofCount\": " + std::to_string(snap.dofCount) + ",\n";
+        j += "  \"bboxMinM\": [" + num(bMin.x) + ", " + num(bMin.y) + ", " + num(bMin.z) + "],\n";
+        j += "  \"bboxMaxM\": [" + num(bMax.x) + ", " + num(bMax.y) + ", " + num(bMax.z) + "],\n";
+        j += "  \"strikeVertex\": " + std::to_string(strikeVert) +
+             ", \"strikeVertexPosM\": [" + num(sv.x) + ", " + num(sv.y) + ", " + num(sv.z) + "],\n";
+        j += "  \"mics\": [";
+        for (size_t mi = 0; mi < mics.size(); ++mi) {
+            j += "{\"id\": " + std::to_string(mics[mi].id) + ", \"posM\": [" +
+                 num(mics[mi].pos.x) + ", " + num(mics[mi].pos.y) + ", " + num(mics[mi].pos.z) + "]}" +
+                 (mi + 1 < mics.size() ? ", " : "");
+        }
+        j += "],\n  \"modes\": [\n";
+        for (size_t k = 0; k < snap.modes.size(); ++k) {
+            const auto& md = snap.modes[k];
+            const double strikePhi = (strikeVert < static_cast<int>(md.vertexNormalDisp.size()))
+                ? static_cast<double>(md.vertexNormalDisp[static_cast<size_t>(strikeVert)]) * md.eigenvectorScale
+                : 0.0;
+            j += "    {\"frequencyHz\": " + num(md.frequencyHz) +
+                 ", \"dampingRate\": " + num(md.dampingRate) +
+                 ", \"strikePhi\": " + num(strikePhi) +
+                 ", \"micTransfers\": [";
+            for (size_t mi = 0; mi < mics.size(); ++mi) {
+                const double tr = std::abs(computeUnbaffledModeTransfer(
+                    mesh, patches, md.vertexDisp3D, md.omega, mics[mi].pos, 1.21, 343.0));
+                j += num(tr) + (mi + 1 < mics.size() ? ", " : "");
+            }
+            j += (k + 1 < snap.modes.size() ? "]},\n" : "]}\n");
+        }
+        j += "  ]\n}\n";
+        writeText(a.str("json"), j);
+    }
+
+    std::printf("rendered %s: %zu FEM modes, f1=%.2f Hz, strikeVert=%d (peak=%.4f before norm)\n",
+                wavPath.c_str(), snap.modes.size(), snap.modes[0].frequencyHz, strikeVert, peak);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -599,6 +811,7 @@ int main(int argc, char** argv) {
     if (cmd == "compare") return cmdCompare(a);
     if (cmd == "predict") return cmdPredict(a);
     if (cmd == "synth") return cmdSynth(a);
+    if (cmd == "render-obj") return cmdRenderObj(a);
     std::fprintf(stderr, "error: unknown command \"%s\"\n\n", cmd.c_str());
     return usage(2);
 }
