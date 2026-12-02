@@ -134,6 +134,11 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
 #endif
         respPayload->setProperty("wrapperType",
             juce::AudioProcessor::getWrapperTypeDescription(processor_.wrapperType));
+#ifdef FORMANT_IS_FX
+        respPayload->setProperty("pluginMode", "fx");
+#else
+        respPayload->setProperty("pluginMode", "instrument");
+#endif
 
         auto* env = new juce::DynamicObject();
         env->setProperty("type", "init-response");

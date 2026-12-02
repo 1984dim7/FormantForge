@@ -21,7 +21,11 @@ public:
     FormantForgeProcessor();
     ~FormantForgeProcessor() override;
 
+#ifdef FORMANT_IS_FX
+    const juce::String getName() const override { return "FormantForge FX"; }
+#else
     const juce::String getName() const override { return "FormantForge"; }
+#endif
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
 

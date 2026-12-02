@@ -21,12 +21,14 @@ AudioEngine& engine() {
 }
 
 constexpr int kMaxBlockFrames = 1024;
+alignas(16) float g_inL[kMaxBlockFrames];
+alignas(16) float g_inR[kMaxBlockFrames];
 alignas(16) float g_outL[kMaxBlockFrames];
 alignas(16) float g_outR[kMaxBlockFrames];
 alignas(16) float g_visFlat[kVisualModeCount + 4 + kVisualWaveSamples];
 
 // Flat staging transfer buffers (eliminates any C++/JS struct layout coupling)
-constexpr int kMaxUploadF32 = kMaxModes * 5 + kMaxSpatialSlots * kMaxModes;
+constexpr int kMaxUploadF32 = 5 + kMaxModes * 7 + kMaxSpatialSlots * kMaxModes * 3;
 constexpr int kMaxUploadU16 = kMaxMeshVertices + kUvGridSize * kUvGridSize;
 alignas(16) float g_uploadF32[kMaxUploadF32];
 alignas(16) uint16_t g_uploadU16[kMaxUploadU16];
@@ -68,15 +70,33 @@ FF_EXPORT void wasm_dsp_commit_bank(int numModes,
     slot.meanFreqHz = meanFreqHz > 20.0 ? meanFreqHz : 220.0;
 
     int off = 0;
+    slot.globalMaxGain = std::max(g_uploadF32[off++], 1e-4f);
+    slot.physGlobalMaxGain = std::max(g_uploadF32[off++], 1e-6f);
+    slot.surfaceRoughness = std::clamp(g_uploadF32[off++], 0.02f, 1.0f);
+    slot.surfaceHardness = std::clamp(g_uploadF32[off++], 0.05f, 1.0f);
+    slot.isAxisymmetric = (g_uploadF32[off++] >= 0.5f) ? 1 : 0;
+
     for (int i = 0; i < nm; ++i) slot.freqHz[static_cast<size_t>(i)] = g_uploadF32[off++];
     for (int i = 0; i < nm; ++i) slot.dampingRate[static_cast<size_t>(i)] = g_uploadF32[off++];
     for (int i = 0; i < nm; ++i) slot.leftGain[static_cast<size_t>(i)] = g_uploadF32[off++];
     for (int i = 0; i < nm; ++i) slot.rightGain[static_cast<size_t>(i)] = g_uploadF32[off++];
     for (int i = 0; i < nm; ++i) slot.bridgeGain[static_cast<size_t>(i)] = g_uploadF32[off++];
+    for (int i = 0; i < nm; ++i) slot.eigenvectorScale[static_cast<size_t>(i)] = std::max(g_uploadF32[off++], 1e-6f);
+    for (int i = 0; i < nm; ++i) slot.modeFlags[static_cast<size_t>(i)] = static_cast<uint8_t>(std::max(0.0f, g_uploadF32[off++] + 0.5f));
 
     for (int s = 0; s < ns; ++s) {
         for (int m = 0; m < nm; ++m) {
             slot.spatialGains[static_cast<size_t>(s) * kMaxModes + static_cast<size_t>(m)] = g_uploadF32[off++];
+        }
+    }
+    for (int s = 0; s < ns; ++s) {
+        for (int m = 0; m < nm; ++m) {
+            slot.spatialGainsT1[static_cast<size_t>(s) * kMaxModes + static_cast<size_t>(m)] = g_uploadF32[off++];
+        }
+    }
+    for (int s = 0; s < ns; ++s) {
+        for (int m = 0; m < nm; ++m) {
+            slot.spatialGainsT2[static_cast<size_t>(s) * kMaxModes + static_cast<size_t>(m)] = g_uploadF32[off++];
         }
     }
 
@@ -119,6 +139,14 @@ FF_EXPORT void wasm_dsp_all_notes_off() {
     engine().allNotesOff();
 }
 
+FF_EXPORT float* wasm_dsp_get_in_l_ptr() {
+    return g_inL;
+}
+
+FF_EXPORT float* wasm_dsp_get_in_r_ptr() {
+    return g_inR;
+}
+
 FF_EXPORT float* wasm_dsp_get_out_l_ptr() {
     return g_outL;
 }
@@ -130,6 +158,11 @@ FF_EXPORT float* wasm_dsp_get_out_r_ptr() {
 FF_EXPORT void wasm_dsp_process(int numFrames) {
     int n = std::clamp(numFrames, 1, kMaxBlockFrames);
     engine().processBlock(g_outL, g_outR, n);
+}
+
+FF_EXPORT void wasm_dsp_process_fx(int numFrames) {
+    int n = std::clamp(numFrames, 1, kMaxBlockFrames);
+    engine().processEffectBlock(g_inL, g_inR, g_outL, g_outR, n);
 }
 
 FF_EXPORT float* wasm_dsp_get_visual_ptr() {

@@ -4,6 +4,7 @@ class FormantWorkletProcessor extends AudioWorkletProcessor {
     this.wasm = null;
     this.memory = null;
     this.ready = false;
+    this.fxEnabled = false;
     this.visCounter = 0;
 
     this.port.onmessage = async (event) => {
@@ -60,6 +61,8 @@ class FormantWorkletProcessor extends AudioWorkletProcessor {
         this.wasm.wasm_dsp_sustain(msg.down ? 1 : 0);
       } else if (msg.type === 'all-notes-off') {
         this.wasm.wasm_dsp_all_notes_off();
+      } else if (msg.type === 'set-fx-mode') {
+        this.fxEnabled = Boolean(msg.enabled);
       } else if (msg.type === 'capture-sweet-spot') {
         const ok = this.wasm.wasm_dsp_capture_sweet_spot(msg.rootNote ?? 60, msg.velocity ?? 0.92);
         const numFrames = ok ? this.wasm.wasm_dsp_get_sampler_frames() : 0;
@@ -105,7 +108,7 @@ class FormantWorkletProcessor extends AudioWorkletProcessor {
     };
   }
 
-  process(_inputs, outputs) {
+  process(inputs, outputs) {
     const output = outputs[0];
     if (!output || output.length === 0) return true;
     const chL = output[0];
@@ -118,7 +121,24 @@ class FormantWorkletProcessor extends AudioWorkletProcessor {
       return true;
     }
 
-    this.wasm.wasm_dsp_process(numFrames);
+    if (this.fxEnabled && this.wasm.wasm_dsp_process_fx) {
+      const inPtrL = this.wasm.wasm_dsp_get_in_l_ptr();
+      const inPtrR = this.wasm.wasm_dsp_get_in_r_ptr();
+      const inViewL = new Float32Array(this.memory.buffer, inPtrL, numFrames);
+      const inViewR = new Float32Array(this.memory.buffer, inPtrR, numFrames);
+      const inBus = inputs[0];
+      if (inBus && inBus.length > 0 && inBus[0]) {
+        inViewL.set(inBus[0].subarray(0, numFrames));
+        const srcR = inBus[1] || inBus[0];
+        inViewR.set(srcR.subarray(0, numFrames));
+      } else {
+        inViewL.fill(0);
+        inViewR.fill(0);
+      }
+      this.wasm.wasm_dsp_process_fx(numFrames);
+    } else {
+      this.wasm.wasm_dsp_process(numFrames);
+    }
     const ptrL = this.wasm.wasm_dsp_get_out_l_ptr();
     const ptrR = this.wasm.wasm_dsp_get_out_r_ptr();
     const viewL = new Float32Array(this.memory.buffer, ptrL, numFrames);

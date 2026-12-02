@@ -96,17 +96,34 @@ val packageSolutionToJs(const MeshData& mesh,
     // 2. Flat DSP upload payloads matching dsp_worklet_abi.cpp
     const int nm = bank.numModes;
     const int ns = bank.numSpatialSlots;
-    const int f32Len = nm * 5 + ns * nm;
+    const int f32Len = 5 + nm * 7 + ns * nm * 3;
     val dspF32 = val::global("Float32Array").new_(f32Len);
     int off = 0;
+    dspF32.set(off++, bank.globalMaxGain);
+    dspF32.set(off++, bank.physGlobalMaxGain);
+    dspF32.set(off++, bank.surfaceRoughness);
+    dspF32.set(off++, bank.surfaceHardness);
+    dspF32.set(off++, static_cast<float>(bank.isAxisymmetric));
     for (int i = 0; i < nm; ++i) dspF32.set(off++, bank.freqHz[static_cast<size_t>(i)]);
     for (int i = 0; i < nm; ++i) dspF32.set(off++, bank.dampingRate[static_cast<size_t>(i)]);
     for (int i = 0; i < nm; ++i) dspF32.set(off++, bank.leftGain[static_cast<size_t>(i)]);
     for (int i = 0; i < nm; ++i) dspF32.set(off++, bank.rightGain[static_cast<size_t>(i)]);
     for (int i = 0; i < nm; ++i) dspF32.set(off++, bank.bridgeGain[static_cast<size_t>(i)]);
+    for (int i = 0; i < nm; ++i) dspF32.set(off++, bank.eigenvectorScale[static_cast<size_t>(i)]);
+    for (int i = 0; i < nm; ++i) dspF32.set(off++, static_cast<float>(bank.modeFlags[static_cast<size_t>(i)]));
     for (int s = 0; s < ns; ++s) {
         for (int m = 0; m < nm; ++m) {
             dspF32.set(off++, bank.spatialGains[static_cast<size_t>(s) * dsp::kMaxModes + static_cast<size_t>(m)]);
+        }
+    }
+    for (int s = 0; s < ns; ++s) {
+        for (int m = 0; m < nm; ++m) {
+            dspF32.set(off++, bank.spatialGainsT1[static_cast<size_t>(s) * dsp::kMaxModes + static_cast<size_t>(m)]);
+        }
+    }
+    for (int s = 0; s < ns; ++s) {
+        for (int m = 0; m < nm; ++m) {
+            dspF32.set(off++, bank.spatialGainsT2[static_cast<size_t>(s) * dsp::kMaxModes + static_cast<size_t>(m)]);
         }
     }
 
@@ -256,7 +273,13 @@ std::string getFactoryPresetsJson() {
             << "\"samplerRoot\":" << p.synth.samplerRoot << ","
             << "\"samplerAttack\":" << p.synth.samplerAttack << ","
             << "\"samplerRelease\":" << p.synth.samplerRelease << ","
-            << "\"samplerLoop\":" << (p.synth.samplerLoop ? "true" : "false")
+            << "\"samplerLoop\":" << (p.synth.samplerLoop ? "true" : "false") << ","
+            << "\"strikeAngle\":" << p.synth.strikeAngle << ","
+            << "\"surfaceTexture\":" << p.synth.surfaceTexture << ","
+            << "\"fxMix\":" << p.synth.fxMix << ","
+            << "\"fxInputGain\":" << p.synth.fxInputGain << ","
+            << "\"fxInputHpf\":" << p.synth.fxInputHpf << ","
+            << "\"physicsMode\":" << (p.synth.physicsMode ? "true" : "false")
             << "}"
             << "}";
     }

@@ -43,7 +43,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout FormantForgeProcessor::creat
 }
 
 FormantForgeProcessor::FormantForgeProcessor()
-    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor(BusesProperties()
+#ifdef FORMANT_IS_FX
+                         .withInput("Input", juce::AudioChannelSet::stereo(), true)
+#endif
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts_(*this, nullptr, "PARAMETERS", createParameterLayout()) {
     midiExpr_.reset();
     const auto& descs = ff::getParamDescriptors();
@@ -75,6 +79,11 @@ bool FormantForgeProcessor::isBusesLayoutSupported(const BusesLayout& layouts) c
         layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono()) {
         return false;
     }
+#ifdef FORMANT_IS_FX
+    if (layouts.getMainInputChannelSet() != layouts.getMainOutputChannelSet()) {
+        return false;
+    }
+#endif
     return true;
 }
 
@@ -184,8 +193,53 @@ void FormantForgeProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         }
     }
 
-    // 3. Render stereo audio lock-free
+    // 3. Render stereo audio / 3D Corpus-style Resonator FX lock-free
     const int numSamples = buffer.getNumSamples();
+#ifdef FORMANT_IS_FX
+    float inScratchL[2048]{};
+    float inScratchR[2048]{};
+    float outScratchR[2048]{};
+    if (buffer.getNumChannels() >= 2) {
+        int offset = 0;
+        while (offset < numSamples) {
+            const int chunk = std::min(numSamples - offset, 2048);
+            const float* rdL = buffer.getReadPointer(0, offset);
+            const float* rdR = buffer.getReadPointer(1, offset);
+            for (int i = 0; i < chunk; ++i) {
+                inScratchL[i] = rdL[i];
+                inScratchR[i] = rdR[i];
+            }
+            audioEngine_.processEffectBlock(
+                inScratchL, inScratchR,
+                buffer.getWritePointer(0, offset),
+                buffer.getWritePointer(1, offset),
+                chunk);
+            offset += chunk;
+        }
+        for (int ch = 2; ch < buffer.getNumChannels(); ++ch) {
+            buffer.clear(ch, 0, numSamples);
+        }
+    } else if (buffer.getNumChannels() == 1) {
+        int offset = 0;
+        while (offset < numSamples) {
+            const int chunk = std::min(numSamples - offset, 2048);
+            const float* rdL = buffer.getReadPointer(0, offset);
+            for (int i = 0; i < chunk; ++i) {
+                inScratchL[i] = rdL[i];
+            }
+            audioEngine_.processEffectBlock(
+                inScratchL, inScratchL,
+                buffer.getWritePointer(0, offset),
+                outScratchR,
+                chunk);
+            for (int i = 0; i < chunk; ++i) {
+                buffer.getWritePointer(0)[offset + i] =
+                    0.5f * (buffer.getWritePointer(0)[offset + i] + outScratchR[i]);
+            }
+            offset += chunk;
+        }
+    }
+#else
     if (buffer.getNumChannels() >= 2) {
         audioEngine_.processBlock(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
         for (int ch = 2; ch < buffer.getNumChannels(); ++ch) {
@@ -204,6 +258,7 @@ void FormantForgeProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             offset += chunk;
         }
     }
+#endif
 }
 
 void FormantForgeProcessor::femWorkerLoop() {
@@ -634,6 +689,12 @@ juce::var FormantForgeProcessor::getFactoryPresetsVar() const {
         synthObj->setProperty("samplerAttack", p.synth.samplerAttack);
         synthObj->setProperty("samplerRelease", p.synth.samplerRelease);
         synthObj->setProperty("samplerLoop", p.synth.samplerLoop);
+        synthObj->setProperty("strikeAngle", p.synth.strikeAngle);
+        synthObj->setProperty("surfaceTexture", p.synth.surfaceTexture);
+        synthObj->setProperty("fxMix", p.synth.fxMix);
+        synthObj->setProperty("fxInputGain", p.synth.fxInputGain);
+        synthObj->setProperty("fxInputHpf", p.synth.fxInputHpf);
+        synthObj->setProperty("physicsMode", p.synth.physicsMode);
 
         auto* item = new juce::DynamicObject();
         item->setProperty("id", p.id);
@@ -684,6 +745,12 @@ void FormantForgeProcessor::setCurrentProgram(int index) {
                 case ff::ParamId::SamplerAttack: val = preset.synth.samplerAttack; break;
                 case ff::ParamId::SamplerRelease: val = preset.synth.samplerRelease; break;
                 case ff::ParamId::SamplerLoop: val = preset.synth.samplerLoop ? 1.0f : 0.0f; break;
+                case ff::ParamId::StrikeAngle: val = preset.synth.strikeAngle; break;
+                case ff::ParamId::SurfaceTexture: val = preset.synth.surfaceTexture; break;
+                case ff::ParamId::FxMix: val = preset.synth.fxMix; break;
+                case ff::ParamId::FxInputGain: val = preset.synth.fxInputGain; break;
+                case ff::ParamId::FxInputHpf: val = preset.synth.fxInputHpf; break;
+                case ff::ParamId::PhysicsMode: val = preset.synth.physicsMode ? 1.0f : 0.0f; break;
                 default: break;
             }
             p->setValueNotifyingHost(p->convertTo0to1(val));

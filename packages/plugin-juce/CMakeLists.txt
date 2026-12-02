@@ -101,3 +101,53 @@ target_link_libraries(FormantForgePlugin
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    juce_add_plugin(FormantForgeFX
+        COMPANY_NAME "Altview Audio"
+        PLUGIN_MANUFACTURER_CODE Alvw
+        PLUGIN_CODE FmFx
+        IS_SYNTH FALSE
+        NEEDS_MIDI_INPUT TRUE
+        NEEDS_MIDI_OUTPUT FALSE
+        IS_MIDI_EFFECT FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        FORMATS VST3 AU
+        PRODUCT_NAME "FormantForge FX"
+        BUNDLE_ID "com.altviewaudio.formantforge.fx"
+        NEEDS_WEB_BROWSER TRUE
+        MICROPHONE_PERMISSION_ENABLED FALSE
+    )
+
+    if(WEB_DIST_FILES)
+        target_link_libraries(FormantForgeFX PRIVATE FormantWebData)
+        target_compile_definitions(FormantForgeFX PRIVATE FORMANT_HAS_WEB_ZIP=1)
+    endif()
+
+    target_sources(FormantForgeFX
+        PRIVATE
+            src/PluginProcessor.cpp
+            src/PluginEditor.cpp
+    )
+
+    target_compile_definitions(FormantForgeFX
+        PRIVATE
+            FORMANT_IS_FX=1
+        PUBLIC
+            JUCE_WEB_BROWSER=1
+            JUCE_USE_CURL=0
+            JUCE_VST3_CAN_REPLACE_VST2=0
+    )
+
+    target_link_libraries(FormantForgeFX
+        PRIVATE
+            formant_core
+            juce::juce_audio_utils
+            juce::juce_gui_extra
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_lto_flags
+            juce::juce_recommended_warning_flags
+    )
+endif()
