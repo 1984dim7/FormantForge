@@ -10,7 +10,7 @@
   },
   "vars": {
     // Fill in after creating the product and the macOS download (see LAUNCH_PLAYBOOK.md).
-    "STRIPE_PRODUCT_ID": "",
+    "STRIPE_PRODUCT_ID": "prod_VjuBChaxvKewZj",
     "DOWNLOAD_URL": ""
   }
 }
