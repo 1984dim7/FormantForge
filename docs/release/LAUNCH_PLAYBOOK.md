@@ -54,13 +54,12 @@ To build an unlocked local test installer without activation gate:
 
 ---
 
-## 4. Deploy Landing Page + Free Browser Trial Demo (Cloudflare Pages)
+## 4. Deploy Landing Page + Free Browser Trial Demo (Cloudflare Workers)
 
 ```bash
 ./tools/release/build_pages.sh            # builds build/pages-deploy/
-./tools/release/build_pages.sh --deploy   # same, then `wrangler pages deploy` (asks you to log in to Cloudflare once)
+./tools/release/build_pages.sh --deploy   # same, then publishes to https://formantforge.ormant-orge.workers.dev (run `npx wrangler login` once first)
 ```
 
-- `/` serves `site/index.html`
+- `/` serves `site/index.html`; `/refund`, `/terms`, `/privacy` are the policy pages Stripe reviews
 - `/demo/?edition=trial` runs the WASM synth in the visitor's browser (a `_headers` file adds the cross-origin isolation headers)
-- Without Wrangler: drag `build/pages-deploy/` onto Cloudflare Pages > Create > Upload assets.

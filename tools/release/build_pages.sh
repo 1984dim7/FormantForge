@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build the public site: landing page at / and the free browser trial at /demo/.
-# Output: build/pages-deploy/  (upload this folder to Cloudflare Pages, Netlify or Vercel).
+# Output: build/pages-deploy/  (live at https://formantforge.ormant-orge.workers.dev).
 #
 #   ./tools/release/build_pages.sh            # build only
-#   ./tools/release/build_pages.sh --deploy   # build, then `wrangler pages deploy` (needs a Cloudflare login)
+#   ./tools/release/build_pages.sh --deploy   # build, then publish as a Cloudflare Workers static site (needs `npx wrangler login` once)
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -28,5 +28,6 @@ printf '/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-P
 echo "Built $OUT  (checkout: $CHECKOUT_URL)"
 
 if [[ "${1:-}" == "--deploy" ]]; then
-  npx --yes wrangler pages deploy "$OUT" --project-name "$PROJECT"
+  # Cloudflare Pages now hands new projects to Workers; deploy the folder as Workers static assets.
+  npx --yes wrangler deploy --assets "$OUT" --name "$PROJECT" --compatibility-date 2026-12-01
 fi
