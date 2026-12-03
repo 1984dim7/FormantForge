@@ -22,6 +22,7 @@ import { computeStringPhysics, getAllowedExciters, STRING_MATERIALS } from './co
 import { applyHostPlatform } from './config/platform';
 import { applyTheme, getInitialTheme, ThemeId, THEMES } from './config/themes';
 import { iconSvg } from './ui/icons';
+import { BRAND_ICON_SVG, BRAND_WORDMARK_SVG } from './brand/brandMarks';
 import { buildConversionSpecFromBundle, makeCircleOutline } from './workshop/OutlineMath';
 import { WorkshopHistory } from './workshop/WorkshopHistory';
 import { WorkshopPanel } from './workshop/WorkshopPanel';
@@ -34,19 +35,23 @@ import {
   SynthParamsJson
 } from './protocol/BridgeProtocol';
 import { decodeInstrumentHash, encodeInstrumentHash, hasInstrumentHash } from './protocol/UrlPresetCodec';
-import { AcousticViewport3D } from './viewport/AcousticViewport3D';
+import { AcousticViewport3D, CameraPreset } from './viewport/AcousticViewport3D';
+import { BodyVisMode } from './viewport/BodyMaterial';
 
 const BODY_TYPES = [
-  { value: 0, labelEn: 'Grand Piano Soundboard (Spruce Shell + Static Rim/Lid)', labelJa: 'グランドピアノ響板 (スプルース響板 + 固定外枠・大屋根)' },
-  { value: 7, labelEn: 'Acoustic Guitar (3-Body Top+Back+Cavity)', labelJa: 'アコースティックギター (表裏板+3D空洞)' },
-  { value: 8, labelEn: 'Arched Violin / Cello (3-Body Belly+Cavity)', labelJa: 'アーチド・バイオリン/チェロ (表裏板+空洞)' },
-  { value: 1, labelEn: 'Revolved Bell / Singing Bowl (Solid 3D)', labelJa: '回転体ベル / シンギングボウル (3D)' },
-  { value: 2, labelEn: 'Undercut Arch Marimba / Bar (Solid 3D)', labelJa: 'マリンバ / アーチ削り出し音板 (3D)' },
-  { value: 3, labelEn: 'Rectangular Chladni Plate (Shell)', labelJa: '矩形クラドニ共鳴板 (シェル)' },
-  { value: 4, labelEn: 'Hollow Acoustic Chamber (Solid 3D)', labelJa: '中空アコースティック箱胴 (3D)' },
-  { value: 6, labelEn: 'Tubular Wind Bore (Flute / Clarinet 3D)', labelJa: '管楽器ボア (円筒管 3D)' },
-  { value: 9, labelEn: 'Workshop Custom Outline (Shell)', labelJa: '工房カスタム輪郭板 (シェル)' }
+  { value: 7, labelEn: 'Acoustic Guitar', labelJa: 'アコースティックギター' },
+  { value: 8, labelEn: 'Violin / Cello Body', labelJa: 'バイオリン / チェロ胴' },
+  { value: 2, labelEn: 'Marimba / Xylophone Bar', labelJa: '木琴・鉄琴バー (音板)' },
+  { value: 1, labelEn: 'Bell / Singing Bowl', labelJa: '鐘・シンギングボウル' },
+  { value: 6, labelEn: 'Metal Pipe / Chime Tube', labelJa: '金属パイプ・管 (チャイム / 笛)' },
+  { value: 3, labelEn: 'Flat Plate (Metal / Wood)', labelJa: '平板・金属板 (プレート)' },
+  { value: 4, labelEn: 'Resonant Box (Cajón / Drum)', labelJa: '共鳴ボックス (カホン・箱胴)' }
 ];
+
+const HIDDEN_BODY_TYPES: Record<number, { labelEn: string; labelJa: string }> = {
+  0: { labelEn: 'Grand Piano Soundboard (Preset)', labelJa: 'グランドピアノ響板 (プリセット専用)' },
+  9: { labelEn: 'Workshop Custom Outline', labelJa: '工房カスタム輪郭' }
+};
 
 const ROOM_TYPES = [
   { value: 0, labelEn: 'Anechoic Lab (Dry Direct)', labelJa: '無響計測室 (直接音のみ)' },
@@ -292,14 +297,8 @@ async function bootstrap(): Promise<void> {
       <header class="ff-topbar">
         <div class="ff-topbar-left">
           <div class="ff-brand" title="Altview Audio — FormantForge">
-            <svg width="22" height="22" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-              <rect x="2" y="2" width="24" height="24" rx="6" fill="#0b1220" stroke="#1e2b42" stroke-width="1.2"/>
-              <path d="M6.5 14C8.5 7.5 11.5 20.5 14 14C16.5 7.5 19.5 20.5 21.5 14" stroke="var(--wave-cyan)" stroke-width="2" stroke-linecap="round"/>
-              <circle cx="14" cy="14" r="2.2" fill="var(--harmonic-amber)"/>
-              <line x1="7" y1="6.5" x2="21" y2="6.5" stroke="#2c3e5e" stroke-width="1"/>
-              <line x1="7" y1="21.5" x2="21" y2="21.5" stroke="#2c3e5e" stroke-width="1"/>
-            </svg>
-            <span class="ff-wordmark">Formant<span class="ff-wordmark-accent">Forge</span></span>
+            ${BRAND_ICON_SVG}
+            ${BRAND_WORDMARK_SVG}
           </div>
 
           <div class="ff-mode-switch" role="tablist" aria-label="Workspace mode">
@@ -350,6 +349,24 @@ async function bootstrap(): Promise<void> {
           <button class="ff-btn ff-btn-circle" id="showcase-btn" type="button" title="Showcase"></button>
           <button class="ff-btn ff-btn-circle" id="help-btn" type="button" title="Help">?</button>
           <button class="ff-btn ff-btn-circle" id="settings-btn" type="button" title="Settings"></button>
+        </div>
+        <div class="ff-viewport-dock" id="viewport-dock" aria-label="Viewport tools">
+          <div class="ff-vp-group" role="group" aria-label="Render mode">
+            <button class="ff-vp-pill active" id="vp-vis-material" type="button">PBR</button>
+            <button class="ff-vp-pill" id="vp-vis-heatmap" type="button">Phase</button>
+            <button class="ff-vp-pill" id="vp-vis-chladni" type="button">Chladni</button>
+            <button class="ff-vp-pill" id="vp-vis-xray" type="button">Wire</button>
+          </div>
+          <span class="ff-vp-sep" aria-hidden="true"></span>
+          <div class="ff-vp-group" role="group" aria-label="Field overlay">
+            <button class="ff-vp-pill" id="vp-rad-btn" type="button">Rad</button>
+          </div>
+          <span class="ff-vp-sep" aria-hidden="true"></span>
+          <div class="ff-vp-group" role="group" aria-label="Camera presets">
+            <button class="ff-vp-pill" id="vp-cam-iso" type="button">Iso</button>
+            <button class="ff-vp-pill" id="vp-cam-top" type="button">Top</button>
+            <button class="ff-vp-pill" id="vp-cam-side" type="button">Side</button>
+          </div>
         </div>
         <button class="ff-btn ff-btn-sm ff-showcase-exit" id="showcase-exit-btn" type="button" hidden>Exit Showcase (Esc)</button>
       </main>
@@ -492,11 +509,48 @@ async function bootstrap(): Promise<void> {
     audioBtn.hidden = false;
   }
 
-  let xrayOn = false;
+  const vpVisBtns: Record<BodyVisMode, HTMLButtonElement> = {
+    material: document.getElementById('vp-vis-material') as HTMLButtonElement,
+    heatmap: document.getElementById('vp-vis-heatmap') as HTMLButtonElement,
+    chladni: document.getElementById('vp-vis-chladni') as HTMLButtonElement,
+    xray: document.getElementById('vp-vis-xray') as HTMLButtonElement
+  };
+  const vpRadBtn = document.getElementById('vp-rad-btn') as HTMLButtonElement;
+  const vpCamBtns: Record<CameraPreset, HTMLButtonElement> = {
+    iso: document.getElementById('vp-cam-iso') as HTMLButtonElement,
+    top: document.getElementById('vp-cam-top') as HTMLButtonElement,
+    side: document.getElementById('vp-cam-side') as HTMLButtonElement
+  };
+
+  let currentVisMode: BodyVisMode = 'material';
+  let lastNonXrayVis: BodyVisMode = 'material';
+  const applyVisMode = (mode: BodyVisMode) => {
+    currentVisMode = mode;
+    if (mode !== 'xray') lastNonXrayVis = mode;
+    viewport.setVisMode(mode);
+    xrayBtn.classList.toggle('active', mode === 'xray');
+    (Object.keys(vpVisBtns) as BodyVisMode[]).forEach((k) => {
+      vpVisBtns[k].classList.toggle('active', k === mode);
+    });
+  };
+  (Object.keys(vpVisBtns) as BodyVisMode[]).forEach((mode) => {
+    vpVisBtns[mode].addEventListener('click', () => applyVisMode(mode));
+  });
   xrayBtn.addEventListener('click', () => {
-    xrayOn = !xrayOn;
-    xrayBtn.classList.toggle('active', xrayOn);
-    viewport.setXRayMode(xrayOn);
+    applyVisMode(currentVisMode === 'xray' ? lastNonXrayVis : 'xray');
+  });
+
+  let radLobeOn = false;
+  vpRadBtn.addEventListener('click', () => {
+    radLobeOn = !radLobeOn;
+    vpRadBtn.classList.toggle('active', radLobeOn);
+    viewport.setShowRadiation(radLobeOn);
+  });
+
+  (Object.keys(vpCamBtns) as CameraPreset[]).forEach((preset) => {
+    vpCamBtns[preset].addEventListener('click', () => {
+      viewport.setCameraPreset(preset);
+    });
   });
 
   let showcaseMode = false;
@@ -819,7 +873,10 @@ async function bootstrap(): Promise<void> {
       return;
     }
     lastAppliedBundle = bundle;
-    viewport.setMeshBundle(bundle);
+    viewport.setMeshBundle(bundle, {
+      thicknessM: activeSpec.thicknessM,
+      ribHeightM: activeSpec.ribHeightM
+    });
     viewport.setBridgeUv(activeSpec.bridgeU, activeSpec.bridgeV, activeSpec.stringsEnabled);
     viewport.setMicConfig(activeSpec.micDistanceRatio ?? 1.0, activeSpec.micAngleDeg ?? 35.0, activeSpec.micHeightRatio ?? 0.75);
     spectrum.setGhostFrequencies(workspaceMode === 'workshop' ? lastCommittedFreqs : null);
@@ -1035,10 +1092,33 @@ async function bootstrap(): Promise<void> {
       bridge.applyAllParams(activeSynth);
     }
     selectedInstrumentKey = '';
+    renderInstrumentOptions();
     syncAllControls();
     const found = BODY_TYPES.find((b) => b.value === v);
-    triggerFemSolve(found ? (lang === 'ja' ? found.labelJa : found.labelEn) : undefined);
+    const hiddenFound = HIDDEN_BODY_TYPES[v];
+    const shapeLabel = found
+      ? lang === 'ja' ? found.labelJa : found.labelEn
+      : hiddenFound
+        ? lang === 'ja' ? hiddenFound.labelJa : hiddenFound.labelEn
+        : undefined;
+    triggerFemSolve(shapeLabel);
   });
+  let transientBodyOpt: HTMLOptionElement | null = null;
+  const syncBodySelectValue = (bodyTypeVal: number) => {
+    if (transientBodyOpt) {
+      transientBodyOpt.remove();
+      transientBodyOpt = null;
+    }
+    const hidden = HIDDEN_BODY_TYPES[bodyTypeVal];
+    if (hidden) {
+      transientBodyOpt = document.createElement('option');
+      transientBodyOpt.value = String(bodyTypeVal);
+      transientBodyOpt.textContent = lang === 'ja' ? hidden.labelJa : hidden.labelEn;
+      bodySel.select.appendChild(transientBodyOpt);
+    }
+    bodySel.select.value = String(bodyTypeVal);
+  };
+  syncBodySelectValue(activeSpec.bodyType);
   const bcSel = makeSelect(t('lblBoundary', lang), BOUNDARIES, activeSpec.boundary, (v) => {
     activeSpec.boundary = v;
     triggerFemSolve();
@@ -1794,7 +1874,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const syncAllControls = () => {
-    bodySel.select.value = String(activeSpec.bodyType);
+    syncBodySelectValue(activeSpec.bodyType);
     bcSel.select.value = String(activeSpec.boundary);
     lengthCtl.setValue(activeSpec.lengthM);
     widthCtl.setValue(activeSpec.widthM);
@@ -1864,7 +1944,7 @@ async function bootstrap(): Promise<void> {
     bridge.onSolvedFromHost((bundle) => {
       if (bundle.bodyType != null) {
         activeSpec.bodyType = bundle.bodyType;
-        bodySel.select.value = String(bundle.bodyType);
+        syncBodySelectValue(bundle.bodyType);
       }
       if (bundle.materialId != null) {
         activeSpec.materialId = bundle.materialId;
@@ -2495,6 +2575,22 @@ async function bootstrap(): Promise<void> {
     nextInstBtn.title = t('nextInst', lang);
     xrayBtn.textContent = t('xrayBtn', lang);
     xrayBtn.title = t('xrayTooltip', lang);
+    vpVisBtns.material.textContent = t('visModePbr', lang);
+    vpVisBtns.material.title = t('visModePbrTip', lang);
+    vpVisBtns.heatmap.textContent = t('visModePhase', lang);
+    vpVisBtns.heatmap.title = t('visModePhaseTip', lang);
+    vpVisBtns.chladni.textContent = t('visModeChladni', lang);
+    vpVisBtns.chladni.title = t('visModeChladniTip', lang);
+    vpVisBtns.xray.textContent = t('visModeWire', lang);
+    vpVisBtns.xray.title = t('visModeWireTip', lang);
+    vpRadBtn.textContent = t('radLobeBtn', lang);
+    vpRadBtn.title = t('radLobeTip', lang);
+    vpCamBtns.iso.textContent = t('camIsoBtn', lang);
+    vpCamBtns.iso.title = t('camIsoTip', lang);
+    vpCamBtns.top.textContent = t('camTopBtn', lang);
+    vpCamBtns.top.title = t('camTopTip', lang);
+    vpCamBtns.side.textContent = t('camSideBtn', lang);
+    vpCamBtns.side.title = t('camSideTip', lang);
     showcaseBtn.title = t('showcaseTooltip', lang);
     showcaseExitBtn.textContent = t('exitShowcase', lang);
     helpBtn.title = t('helpTooltip', lang);
@@ -2510,6 +2606,7 @@ async function bootstrap(): Promise<void> {
     // Left drawer labels
     secStruct.setTitle(t('secStructure', lang));
     bodySel.setLang(lang, t('lblGeometry', lang));
+    syncBodySelectValue(activeSpec.bodyType);
     bcSel.setLang(lang, t('lblBoundary', lang));
     lengthCtl.setLabel(t('lblLength', lang));
     widthCtl.setLabel(t('lblWidth', lang));

@@ -103,22 +103,17 @@ html, body, #app {
   flex-shrink: 0;
 }
 
-.ff-wordmark {
-  display: inline-flex;
-  align-items: baseline;
-  font-family: var(--font-display);
-  font-size: 16.5px;
-  font-weight: 600;
-  letter-spacing: 0.015em;
-  color: var(--text-primary);
-  text-shadow: 0 0 10px rgba(231, 239, 250, 0.08);
+/* Brand marks are outlined SVG from docs/brand/build_brand.py (src/brand/brandMarks.ts).
+   The wordmark box is one em tall (ascender to descender), so 16.5px matches the old 16.5px text. */
+.ff-brand-icon {
+  display: block;
+  flex-shrink: 0;
 }
 
-.ff-wordmark-accent {
-  color: var(--wave-cyan);
-  font-style: italic;
-  font-weight: 600;
-  text-shadow: 0 0 10px rgba(61, 242, 255, 0.16);
+.ff-wordmark {
+  display: block;
+  height: 16.5px;
+  width: auto;
 }
 
 .ff-mode-switch {
@@ -824,6 +819,60 @@ input[type="range"]::-webkit-slider-thumb:hover {
   gap: 6px;
 }
 
+.ff-viewport-dock {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  background: rgba(13, 19, 31, 0.78);
+  border: 1px solid var(--border-hairline);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.ff-vp-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ff-vp-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-hairline);
+}
+
+.ff-vp-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.ff-vp-pill:hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+
+.ff-vp-pill.active {
+  background: var(--wave-cyan-dim);
+  border-color: var(--border-active);
+  color: var(--wave-cyan);
+}
+
 .ff-solve-banner {
   display: none;
   align-items: center;
@@ -1047,7 +1096,8 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .ff-shell.showcase-mode .ff-bottom-dock,
 .ff-shell.showcase-mode .ff-footerbar,
 .ff-shell.showcase-mode .ff-edge-tab,
-.ff-shell.showcase-mode .ff-hud-actions {
+.ff-shell.showcase-mode .ff-hud-actions,
+.ff-shell.showcase-mode .ff-viewport-dock {
   display: none !important;
 }
 
@@ -1325,7 +1375,12 @@ input[type="range"]::-webkit-slider-thumb:hover {
   .ff-shell.is-compact .ff-hud-overlay { max-width: calc(100% - 138px); }
 }
 /* The right sheet covers the HUD buttons' corner. */
-.ff-shell.is-compact:not(.hide-right) .ff-hud-actions { visibility: hidden; }
+.ff-shell.is-compact:not(.hide-right) .ff-hud-actions,
+.ff-shell.is-compact:not(.hide-right) .ff-viewport-dock { visibility: hidden; }
+.ff-shell.is-compact .ff-vp-pill {
+  min-height: 26px;
+  padding: 3px 8px;
+}
 
 /* Bottom dock: full-width keyboard; the spectrum strip is a desktop/iPad luxury. */
 .ff-shell.is-compact .ff-bottom-dock { grid-template-columns: minmax(0, 1fr); }

@@ -19,4 +19,5 @@ xcuserdata/
 
 # Local scratch & raw source archives
 SamsSimpleInstruments.zip
-docs/brand/
+# brand: final marks + build_brand.py are tracked; the exploration rounds stay local
+docs/brand/logo-exploration/
