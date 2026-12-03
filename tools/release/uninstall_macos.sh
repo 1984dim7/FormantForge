@@ -3,6 +3,7 @@ set -euo pipefail
 
 DRY_RUN=0
 AUTO_YES=0
+PURGE_DATA=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -12,17 +13,22 @@ for arg in "$@"; do
     --yes|-y)
       AUTO_YES=1
       ;;
+    --purge-data)
+      PURGE_DATA=1
+      ;;
     --help|-h)
       cat <<'EOF'
-Usage: uninstall_macos.sh [--dry-run] [--yes]
+Usage: uninstall_macos.sh [--dry-run] [--yes] [--purge-data]
 
 Removes installed FormantForge & FormantForge FX bundles (VST3, AU, Standalone)
-from both system (/Library, /Applications) and user (~/Library, ~/Applications)
-directories, forgets pkgutil receipts, and restarts AudioComponentRegistrar.
+and legacy .localized installs from both system (/Library, /Applications) and
+user (~/Library, ~/Applications) directories, forgets pkgutil receipts, and
+restarts AudioComponentRegistrar.
 
 Options:
   --dry-run, -n   List matching installed files and receipts without deleting anything
   --yes, -y       Skip interactive confirmation prompt
+  --purge-data    Also remove user license & app data (~/"Library/Application Support/Altview Audio/FormantForge")
 EOF
       exit 0
       ;;
@@ -53,12 +59,36 @@ CANDIDATES=(
   "$HOME/Library/Caches/com.altviewaudio.formantforge.fx"
 )
 
+shopt -s nullglob
+LEGACY_LOCALIZED=(
+  /Applications/FormantForge.localized
+  /Applications/FormantForge-*.localized
+)
+shopt -u nullglob
+if [[ ${#LEGACY_LOCALIZED[@]} -gt 0 ]]; then
+  CANDIDATES+=("${LEGACY_LOCALIZED[@]}")
+fi
+
+USER_DATA_DIR="$HOME/Library/Application Support/Altview Audio/FormantForge"
+if [[ "$PURGE_DATA" == "1" ]]; then
+  CANDIDATES+=("$USER_DATA_DIR")
+fi
+
+# Clean up the pkg-installed uninstaller directory last so self-removal works cleanly.
+CANDIDATES+=("/Library/Application Support/Altview Audio/FormantForge")
+
 RECEIPT_IDS=(
   "com.altviewaudio.formantforge.vst3"
   "com.altviewaudio.formantforge.au"
   "com.altviewaudio.formantforge.app"
   "com.altviewaudio.formantforge.fx.vst3"
   "com.altviewaudio.formantforge.fx.au"
+  "com.altviewaudio.formantforge.uninstaller"
+  "com.formantlab.formantforge.vst3"
+  "com.formantlab.formantforge.au"
+  "com.formantlab.formantforge.app"
+  "com.formantlab.formantforge.fx.vst3"
+  "com.formantlab.formantforge.fx.au"
 )
 
 FOUND_SYSTEM=()
@@ -144,5 +174,9 @@ fi
 
 echo "Refreshing macOS Audio Unit cache (AudioComponentRegistrar)..."
 killall -9 AudioComponentRegistrar 2>/dev/null || true
+
+if [[ "$PURGE_DATA" != "1" && -d "$USER_DATA_DIR" ]]; then
+  echo "Note: License & user data preserved at $USER_DATA_DIR (pass --purge-data to remove)."
+fi
 
 echo "Done. FormantForge has been uninstalled."

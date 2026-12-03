@@ -9,7 +9,7 @@ echo " FormantForge アンインストーラ (VST3 / AU / Standalone)"
 echo "============================================================"
 echo ""
 
-"$SCRIPT_DIR/uninstall_macos.sh"
+"$SCRIPT_DIR/uninstall_macos.sh" "$@"
 
 echo ""
 read -r -p "Press Enter to close / Enter キーで終了します..." _

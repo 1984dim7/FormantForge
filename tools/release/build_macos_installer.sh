@@ -29,7 +29,7 @@ CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://formantforge.ormant-orge.workers.d
 OUT_DIR="$ROOT_DIR/dist-installer"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/formantforge-pkg.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
-mkdir -p "$OUT_DIR" "$STAGE_DIR/vst3" "$STAGE_DIR/au" "$STAGE_DIR/app" "$STAGE_DIR/fx_vst3" "$STAGE_DIR/fx_au"
+mkdir -p "$OUT_DIR" "$STAGE_DIR/vst3" "$STAGE_DIR/au" "$STAGE_DIR/app" "$STAGE_DIR/fx_vst3" "$STAGE_DIR/fx_au" "$STAGE_DIR/uninstaller"
 
 echo "=== [1/4] Build Web UI & Plugin Binaries (v$VERSION, License=$REQUIRE_LIC) ==="
 npm --prefix packages/web-ui run build
@@ -94,6 +94,14 @@ build_component_pkg "$STAGE_DIR/fx_vst3" "com.altviewaudio.formantforge.fx.vst3"
 build_component_pkg "$STAGE_DIR/fx_au" "com.altviewaudio.formantforge.fx.au" "/Library/Audio/Plug-Ins/Components" "$STAGE_DIR/FormantForgeFX-AU.pkg"
 build_component_pkg "$STAGE_DIR/app" "com.altviewaudio.formantforge.app" "/Applications" "$STAGE_DIR/FormantForge-App.pkg"
 
+cp "$ROOT_DIR/tools/release/uninstall_macos.sh" "$STAGE_DIR/uninstaller/"
+cp "$ROOT_DIR/tools/release/Uninstall FormantForge.command" "$STAGE_DIR/uninstaller/"
+chmod +x "$STAGE_DIR/uninstaller/uninstall_macos.sh" "$STAGE_DIR/uninstaller/Uninstall FormantForge.command"
+COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_DIR/uninstaller" \
+  --identifier "com.altviewaudio.formantforge.uninstaller" --version "$VERSION" \
+  --install-location "/Library/Application Support/Altview Audio/FormantForge" \
+  "$STAGE_DIR/FormantForge-Uninstaller.pkg"
+
 echo "=== [3/4] Build Product Installer (.pkg) ==="
 DIST_XML="$STAGE_DIR/distribution.xml"
 cat > "$DIST_XML" <<EOF
@@ -107,17 +115,20 @@ cat > "$DIST_XML" <<EOF
     <line choice="fx_vst3"/>
     <line choice="fx_au"/>
     <line choice="app"/>
+    <line choice="uninstaller"/>
   </choices-outline>
   <choice id="vst3" title="FormantForge Instrument VST3 Plugin"><pkg-ref id="com.altviewaudio.formantforge.vst3"/></choice>
   <choice id="au" title="FormantForge Instrument Audio Unit (AUv2)"><pkg-ref id="com.altviewaudio.formantforge.au"/></choice>
   <choice id="fx_vst3" title="FormantForge FX Resonator VST3 Effect"><pkg-ref id="com.altviewaudio.formantforge.fx.vst3"/></choice>
   <choice id="fx_au" title="FormantForge FX Resonator Audio Unit (AU)"><pkg-ref id="com.altviewaudio.formantforge.fx.au"/></choice>
   <choice id="app" title="FormantForge Standalone Studio"><pkg-ref id="com.altviewaudio.formantforge.app"/></choice>
+  <choice id="uninstaller" title="FormantForge Uninstaller" description="Installs the uninstaller into /Library/Application Support/Altview Audio/FormantForge"><pkg-ref id="com.altviewaudio.formantforge.uninstaller"/></choice>
   <pkg-ref id="com.altviewaudio.formantforge.vst3" version="$VERSION">FormantForge-VST3.pkg</pkg-ref>
   <pkg-ref id="com.altviewaudio.formantforge.au" version="$VERSION">FormantForge-AU.pkg</pkg-ref>
   <pkg-ref id="com.altviewaudio.formantforge.fx.vst3" version="$VERSION">FormantForgeFX-VST3.pkg</pkg-ref>
   <pkg-ref id="com.altviewaudio.formantforge.fx.au" version="$VERSION">FormantForgeFX-AU.pkg</pkg-ref>
   <pkg-ref id="com.altviewaudio.formantforge.app" version="$VERSION">FormantForge-App.pkg</pkg-ref>
+  <pkg-ref id="com.altviewaudio.formantforge.uninstaller" version="$VERSION">FormantForge-Uninstaller.pkg</pkg-ref>
 </installer-gui-script>
 EOF
 

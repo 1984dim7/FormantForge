@@ -29,10 +29,18 @@ if(FORMANT_REQUIRE_LICENSE)
     set(_ff_require_license_num 1)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(FORMANT_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon-iOS.png")
+else()
+    set(FORMANT_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/AppIcon-macOS.png")
+endif()
+
 juce_add_plugin(FormantForgePlugin
     COMPANY_NAME "Altview Audio"
     PLUGIN_MANUFACTURER_CODE Alvw
     PLUGIN_CODE FmFg
+    ICON_BIG "${FORMANT_APP_ICON}"
+    ICON_SMALL "${FORMANT_APP_ICON}"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
@@ -124,6 +132,8 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         COMPANY_NAME "Altview Audio"
         PLUGIN_MANUFACTURER_CODE Alvw
         PLUGIN_CODE FmFx
+        ICON_BIG "${FORMANT_APP_ICON}"
+        ICON_SMALL "${FORMANT_APP_ICON}"
         IS_SYNTH FALSE
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT FALSE
