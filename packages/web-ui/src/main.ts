@@ -15,7 +15,7 @@ import { startWebMidi } from './audio/MidiInput';
 import { PianoKeyboard } from './components/PianoKeyboard';
 import { AbxTestController } from './components/AbxTestModal';
 import { SpectrumAndModes, SpectrumViewMode } from './components/SpectrumAndModes';
-import { isTrialMode, TRIAL_ALLOWED_SLUGS } from './config/edition';
+import { DEFAULT_CHECKOUT_URL, isTrialMode, TRIAL_ALLOWED_SLUGS } from './config/edition';
 import { getInitialLang, HELP_ITEMS, I18nKey, InstrumentCategory, Lang, saveLang, t, TIP_DICT } from './config/i18n';
 import { describeVerificationStatus } from './config/verificationStatus';
 import { computeStringPhysics, getAllowedExciters, STRING_MATERIALS } from './config/physicsRules';
@@ -31,6 +31,7 @@ import {
   FormantBridge,
   InstrumentManifestEntry,
   InstrumentSpecJson,
+  LicenseStatus,
   SolvedMeshBundle,
   SynthParamsJson
 } from './protocol/BridgeProtocol';
@@ -279,7 +280,8 @@ async function bootstrap(): Promise<void> {
   let currentTheme: ThemeId = getInitialTheme();
   applyTheme(currentTheme);
 
-  const trialMode = isTrialMode();
+  const urlTrialMode = isTrialMode();
+  let licenseStatus: LicenseStatus | null = null;
   let showTelemetryHud = true;
   let showVirtualMics = true;
   try {
@@ -498,13 +500,14 @@ async function bootstrap(): Promise<void> {
   const viewport = new AcousticViewport3D(viewportEl);
   const spectrum = new SpectrumAndModes(document.getElementById('ff-spectrum-canvas') as HTMLCanvasElement);
 
+  const isTrialLocked = (): boolean =>
+    urlTrialMode || (hostPlatform !== 'ios' && Boolean(licenseStatus?.required && !licenseStatus.licensed));
+
   viewport.setShowMics(showVirtualMics);
   hudStats.hidden = !showTelemetryHud;
   hudVerifyBtn.hidden = !showTelemetryHud;
 
-  if (trialMode) {
-    trialBadgeBtn.hidden = false;
-  }
+  trialBadgeBtn.hidden = !isTrialLocked();
   if (bridge.backendKind === 'browser-wasm') {
     audioBtn.hidden = false;
   }
@@ -975,6 +978,8 @@ async function bootstrap(): Promise<void> {
   const initData = await bridge.init();
   presets = initData.presets;
   const isFxPlugin = initData.pluginMode === 'fx';
+  licenseStatus = initData.license ?? null;
+  trialBadgeBtn.hidden = !isTrialLocked();
   if (initData.audioReady) setAudioUnlockedState(true);
 
   activeSpec = { ...presets[0].spec };
@@ -2295,7 +2300,17 @@ async function bootstrap(): Promise<void> {
     triggerFemSolve();
   });
 
+  const refreshLockStates = () => {
+    const locked = isTrialLocked();
+    trialBadgeBtn.hidden = !locked;
+    for (const entry of unifiedCatalog) {
+      entry.locked = locked && !TRIAL_ALLOWED_SLUGS.has(entry.slug);
+    }
+    renderInstrumentOptions();
+  };
+
   const loadLibrary = async () => {
+    const lockedNow = isTrialLocked();
     const bySlug = new Map<string, UnifiedInstrumentEntry>();
     presets.forEach((p, idx) => {
       const cls = classifyInstrument(p.slug, p.name);
@@ -2305,7 +2320,7 @@ async function bootstrap(): Promise<void> {
         name: p.name,
         category: cls.category,
         isExotic: cls.isExotic,
-        locked: trialMode && !TRIAL_ALLOWED_SLUGS.has(p.slug),
+        locked: lockedNow && !TRIAL_ALLOWED_SLUGS.has(p.slug),
         source: { kind: 'preset', index: idx }
       });
     });
@@ -2323,7 +2338,7 @@ async function bootstrap(): Promise<void> {
             name: e.name,
             category: cls.category,
             isExotic: cls.isExotic,
-            locked: trialMode && !TRIAL_ALLOWED_SLUGS.has(e.slug),
+            locked: lockedNow && !TRIAL_ALLOWED_SLUGS.has(e.slug),
             source: { kind: 'file', file: e.file }
           });
         }
@@ -2339,7 +2354,88 @@ async function bootstrap(): Promise<void> {
   const openTrialModal = () => {
     activeModalKind = 'trial';
     modalTitle.textContent = t('trialTitle', lang);
-    modalBody.innerHTML = `<p style="margin:0; font-size:12px; color:var(--text-secondary); line-height:1.6;">${t('trialMessage', lang)}</p>`;
+    modalBody.innerHTML = '';
+
+    const msgP = document.createElement('p');
+    msgP.style.cssText = 'margin:0 0 12px; font-size:12px; color:var(--text-secondary); line-height:1.6;';
+    msgP.textContent = t('trialMessage', lang);
+    modalBody.appendChild(msgP);
+
+    const checkoutUrl = (licenseStatus?.checkoutUrl && licenseStatus.checkoutUrl.trim()) || DEFAULT_CHECKOUT_URL;
+
+    if (hostPlatform !== 'ios') {
+      const buyBtn = document.createElement('button');
+      buyBtn.type = 'button';
+      buyBtn.className = 'ff-btn ff-btn-primary';
+      buyBtn.style.width = '100%';
+      buyBtn.textContent = t('licBuyBtn', lang);
+      buyBtn.addEventListener('click', () => {
+        if (bridge.openExternalUrl) {
+          bridge.openExternalUrl(checkoutUrl);
+        } else {
+          window.open(checkoutUrl, '_blank', 'noopener,noreferrer');
+        }
+      });
+      modalBody.appendChild(buyBtn);
+
+      if (bridge.activateLicense) {
+        const form = document.createElement('div');
+        form.style.cssText = 'margin-top:12px; padding-top:12px; border-top:1px solid var(--border-hairline); display:flex; flex-direction:column; gap:8px;';
+
+        if (licenseStatus?.licensed && licenseStatus.keyMasked) {
+          const info = document.createElement('div');
+          info.style.cssText = 'font-size:11.5px; color:var(--wave-cyan);';
+          info.textContent = `${t('licActiveLabel', lang)}: ${licenseStatus.keyMasked}${licenseStatus.email ? ` (${licenseStatus.email})` : ''}`;
+          form.appendChild(info);
+
+          const deactBtn = document.createElement('button');
+          deactBtn.type = 'button';
+          deactBtn.className = 'ff-btn';
+          deactBtn.textContent = t('licDeactivateBtn', lang);
+          deactBtn.addEventListener('click', async () => {
+            if (!bridge.deactivateLicense) return;
+            deactBtn.disabled = true;
+            licenseStatus = await bridge.deactivateLicense();
+            refreshLockStates();
+            openTrialModal();
+          });
+          form.appendChild(deactBtn);
+        } else {
+          const keyInput = document.createElement('input');
+          keyInput.type = 'text';
+          keyInput.placeholder = t('licKeyPlaceholder', lang);
+          keyInput.style.cssText = 'width:100%; box-sizing:border-box; padding:7px 9px; border-radius:6px; border:1px solid var(--border-hairline); background:var(--bg-control); color:var(--text-primary); font-family:var(--font-mono); font-size:11.5px;';
+
+          const errEl = document.createElement('div');
+          errEl.style.cssText = 'font-size:11px; color:var(--harmonic-amber); min-height:14px;';
+          errEl.textContent = licenseStatus?.error || '';
+
+          const actBtn = document.createElement('button');
+          actBtn.type = 'button';
+          actBtn.className = 'ff-btn ff-btn-primary';
+          actBtn.textContent = t('licActivateBtn', lang);
+          actBtn.addEventListener('click', async () => {
+            if (!bridge.activateLicense) return;
+            actBtn.disabled = true;
+            actBtn.textContent = t('licActivatingBtn', lang);
+            errEl.textContent = '';
+            const res = await bridge.activateLicense(keyInput.value);
+            licenseStatus = res;
+            refreshLockStates();
+            if (res.licensed && !isTrialLocked()) {
+              closeModal();
+            } else {
+              errEl.textContent = res.error || '';
+              actBtn.disabled = false;
+              actBtn.textContent = t('licActivateBtn', lang);
+            }
+          });
+          form.append(keyInput, actBtn, errEl);
+        }
+        modalBody.appendChild(form);
+      }
+    }
+
     modalActions.innerHTML = '';
     modalActions.hidden = true;
     modalBackdrop.hidden = false;
@@ -2422,7 +2518,7 @@ async function bootstrap(): Promise<void> {
 
   // Save Modal (with explicit Back button — safe inside Logic Pro WebView too!)
   const openSaveModal = () => {
-    if (trialMode) {
+    if (isTrialLocked()) {
       openTrialModal();
       return;
     }
@@ -2764,6 +2860,35 @@ async function bootstrap(): Promise<void> {
     });
     modalBody.append(teleToggle.el, micToggle.el);
 
+    if (hostPlatform !== 'ios' && bridge.backendKind === 'native-host') {
+      const licHead = document.createElement('div');
+      licHead.className = 'ff-section-head';
+      licHead.style.cursor = 'default';
+      licHead.textContent = t('licSectionTitle', lang);
+      modalBody.appendChild(licHead);
+
+      const licRow = document.createElement('div');
+      licRow.className = 'ff-modal-row';
+      const statusSpan = document.createElement('span');
+      statusSpan.style.cssText = 'font-size:11.5px; color:var(--text-secondary);';
+      if (!licenseStatus?.required) {
+        statusSpan.textContent = t('licDevUnlockedLabel', lang);
+      } else if (licenseStatus.licensed) {
+        statusSpan.textContent = `${t('licActiveLabel', lang)} (${licenseStatus.keyMasked || 'OK'})`;
+        statusSpan.style.color = 'var(--wave-cyan)';
+      } else {
+        statusSpan.textContent = t('licUnlicensedLabel', lang);
+        statusSpan.style.color = 'var(--harmonic-amber)';
+      }
+      const manageBtn = document.createElement('button');
+      manageBtn.type = 'button';
+      manageBtn.className = 'ff-btn ff-btn-sm';
+      manageBtn.textContent = licenseStatus?.licensed ? t('licDeactivateBtn', lang) : t('licActivateBtn', lang);
+      manageBtn.addEventListener('click', openTrialModal);
+      licRow.append(statusSpan, manageBtn);
+      modalBody.appendChild(licRow);
+    }
+
     // 4. Import, Export & Utilities
     const toolsHead = document.createElement('div');
     toolsHead.className = 'ff-section-head';
@@ -2780,20 +2905,20 @@ async function bootstrap(): Promise<void> {
     loadBtn.type = 'button';
     loadBtn.className = 'ff-btn';
     loadBtn.textContent = t('btnLoadPreset', lang);
-    loadBtn.addEventListener('click', () => (trialMode ? openTrialModal() : ffinstInput.click()));
+    loadBtn.addEventListener('click', () => (isTrialLocked() ? openTrialModal() : ffinstInput.click()));
 
     const objBtn = document.createElement('button');
     objBtn.type = 'button';
     objBtn.className = 'ff-btn';
     objBtn.textContent = t('btnImportObj', lang);
-    objBtn.addEventListener('click', () => (trialMode ? openTrialModal() : meshInput.click()));
+    objBtn.addEventListener('click', () => (isTrialLocked() ? openTrialModal() : meshInput.click()));
 
     const bellBtn = document.createElement('button');
     bellBtn.type = 'button';
     bellBtn.className = 'ff-btn';
     bellBtn.textContent = t('btnDemoBell', lang);
     bellBtn.addEventListener('click', async () => {
-      if (trialMode) {
+      if (isTrialLocked()) {
         openTrialModal();
         return;
       }

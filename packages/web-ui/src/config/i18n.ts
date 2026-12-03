@@ -224,9 +224,18 @@ export const DICT = {
     saveHint: 'Use "Copy JSON" inside Logic Pro / DAWs, or "Download" in browsers to save reusable presets.',
 
     // Trial Modal
-    trialTitle: 'FormantForge Free Browser Trial',
-    trialMessage: 'You are using the free Trial Edition. 4 flagship instruments (Piano, Guitar, Bell, Flute) and full real-time 3D/DSP tweaking are unlocked. Custom .OBJ/.STL mesh import, Preset Save/Export, and the full 16+ instrument catalog are available in the Full AU/VST3 Edition.',
-    trialLockedOption: ' (Full Edition)'
+    trialTitle: 'FormantForge License & Trial',
+    trialMessage: '4 flagship instruments (Piano, Guitar, Bell, Flute) and full real-time 3D/DSP tweaking are unlocked in Trial mode. Activate a Lemon Squeezy license ($49 launch / $79 regular for macOS VST3/AU/Standalone + FX) to unlock all 16+ instruments, Preset Save/Export, and custom .OBJ/.STL import.',
+    trialLockedOption: ' (Full Edition)',
+    licSectionTitle: 'License & Activation',
+    licKeyPlaceholder: 'Paste Lemon Squeezy license key...',
+    licActivateBtn: 'Activate License',
+    licActivatingBtn: 'Activating...',
+    licDeactivateBtn: 'Deactivate This Mac',
+    licBuyBtn: 'Get License ($49 Launch / $79)',
+    licActiveLabel: 'Activated',
+    licUnlicensedLabel: 'Trial (Unlicensed)',
+    licDevUnlockedLabel: 'Unlocked (Dev / Local)'
   },
   ja: {
     modeLab: 'Lab',
@@ -429,9 +438,18 @@ export const DICT = {
     saveHint: 'Logic Pro等のDAW内では「JSONをコピー」またはDAW側のプリセット保存を、ブラウザ版では「.ffinst.json を保存」をご利用ください。',
 
     // Trial Modal
-    trialTitle: 'FormantForge 無料体験版について',
-    trialMessage: '現在は機能限定のブラウザ体験版です。代表4楽器（ピアノ・ギター・鐘・黒曜石フルート）とリアルタイム3D/DSPパラメータ操作をお試しいただけます。全16種以上のカタログ、プリセット保存、外部.OBJ/.STL読込は製品版（AU/VST3）で解放されます。',
-    trialLockedOption: '（製品版限定）'
+    trialTitle: 'FormantForge 体験版・ライセンス認証',
+    trialMessage: '体験版では代表4楽器（ピアノ・ギター・鐘・フルート）とリアルタイム 3D/DSP 操作が利用できます。製品版（macOS VST3/AU + FX 同梱・ローンチ特価 $49 / 定価 $79）のライセンスキーを入力すると、全16種以上の楽器・プリセット保存・外部 .OBJ/.STL 読込がすべて解放されます。',
+    trialLockedOption: '（製品版限定）',
+    licSectionTitle: 'ライセンス認証 (Lemon Squeezy)',
+    licKeyPlaceholder: 'ライセンスキーを入力...',
+    licActivateBtn: 'ライセンスを有効化',
+    licActivatingBtn: '認証中...',
+    licDeactivateBtn: 'この Mac の認証を解除',
+    licBuyBtn: '製品版を購入 (ローンチ特価 $49 / 定価 $79)',
+    licActiveLabel: '認証済み',
+    licUnlicensedLabel: '未認証（体験版モード）',
+    licDevUnlockedLabel: '開発ビルド（認証不要）'
   }
 } as const;
 

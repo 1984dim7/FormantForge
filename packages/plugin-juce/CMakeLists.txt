@@ -19,6 +19,14 @@ endif()
 # For device / TestFlight builds pass -DFORMANT_IOS_DEVELOPMENT_TEAM=<10-char Team ID>.
 set(FORMANT_IOS_DEVELOPMENT_TEAM "" CACHE STRING "Apple Developer Team ID for signed iOS builds")
 
+option(FORMANT_REQUIRE_LICENSE "Require Lemon Squeezy license activation on desktop" OFF)
+set(FORMANT_LEMON_STORE_ID "" CACHE STRING "Optional Lemon Squeezy numeric store_id check")
+set(FORMANT_CHECKOUT_URL "https://altviewaudio.lemonsqueezy.com" CACHE STRING "Lemon Squeezy checkout URL")
+set(_ff_require_license_num 0)
+if(FORMANT_REQUIRE_LICENSE)
+    set(_ff_require_license_num 1)
+endif()
+
 juce_add_plugin(FormantForgePlugin
     COMPANY_NAME "Altview Audio"
     PLUGIN_MANUFACTURER_CODE Alvw
@@ -82,9 +90,14 @@ target_sources(FormantForgePlugin
     PRIVATE
         src/PluginProcessor.cpp
         src/PluginEditor.cpp
+        src/LicenseManager.cpp
 )
 
 target_compile_definitions(FormantForgePlugin
+    PRIVATE
+        FORMANT_REQUIRE_LICENSE=${_ff_require_license_num}
+        FORMANT_LEMON_STORE_ID="${FORMANT_LEMON_STORE_ID}"
+        FORMANT_CHECKOUT_URL="${FORMANT_CHECKOUT_URL}"
     PUBLIC
         JUCE_WEB_BROWSER=1
         JUCE_USE_CURL=0
@@ -129,11 +142,15 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         PRIVATE
             src/PluginProcessor.cpp
             src/PluginEditor.cpp
+            src/LicenseManager.cpp
     )
 
     target_compile_definitions(FormantForgeFX
         PRIVATE
             FORMANT_IS_FX=1
+            FORMANT_REQUIRE_LICENSE=${_ff_require_license_num}
+            FORMANT_LEMON_STORE_ID="${FORMANT_LEMON_STORE_ID}"
+            FORMANT_CHECKOUT_URL="${FORMANT_CHECKOUT_URL}"
         PUBLIC
             JUCE_WEB_BROWSER=1
             JUCE_USE_CURL=0

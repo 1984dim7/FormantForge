@@ -5,23 +5,49 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 FAST_LOCAL=0
-if [[ "${1:-}" == "--fast-local" ]]; then
-  FAST_LOCAL=1
-fi
+DEV_UNLOCKED=0
+for arg in "$@"; do
+  case "$arg" in
+    --fast-local) FAST_LOCAL=1 ;;
+    --dev-unlocked) DEV_UNLOCKED=1 ;;
+  esac
+done
 
-VERSION="2.0.0"
+VERSION="$(sed -nE 's/^project\(FormantForge VERSION ([0-9.]+).*/\1/p' "$ROOT_DIR/CMakeLists.txt")"
+VERSION="${VERSION:-2.1.0}"
+REQUIRE_LIC="${FORMANT_REQUIRE_LICENSE:-ON}"
+if [[ "$DEV_UNLOCKED" == "1" ]]; then
+  REQUIRE_LIC="OFF"
+fi
+# Values from set_store.sh; explicit environment variables still win.
+if [[ -f "$ROOT_DIR/tools/release/store.env" ]]; then
+  _env_url="${FORMANT_CHECKOUT_URL:-}"
+  _env_id="${FORMANT_LEMON_STORE_ID:-}"
+  # shellcheck source=/dev/null
+  source "$ROOT_DIR/tools/release/store.env"
+  FORMANT_CHECKOUT_URL="${_env_url:-$FORMANT_CHECKOUT_URL}"
+  FORMANT_LEMON_STORE_ID="${_env_id:-$FORMANT_LEMON_STORE_ID}"
+fi
+LEMON_STORE_ID="${FORMANT_LEMON_STORE_ID:-}"
+CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://altviewaudio.lemonsqueezy.com}"
+
 OUT_DIR="$ROOT_DIR/dist-installer"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/formantforge-pkg.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 mkdir -p "$OUT_DIR" "$STAGE_DIR/vst3" "$STAGE_DIR/au" "$STAGE_DIR/app" "$STAGE_DIR/fx_vst3" "$STAGE_DIR/fx_au"
 
-echo "=== [1/4] Build Web UI & Plugin Binaries ==="
+echo "=== [1/4] Build Web UI & Plugin Binaries (v$VERSION, License=$REQUIRE_LIC) ==="
 npm --prefix packages/web-ui run build
 
+CMAKE_EXTRA=(
+  "-DFORMANT_REQUIRE_LICENSE=$REQUIRE_LIC"
+  "-DFORMANT_LEMON_STORE_ID=$LEMON_STORE_ID"
+  "-DFORMANT_CHECKOUT_URL=$CHECKOUT_URL"
+)
 if [[ "$FAST_LOCAL" == "1" ]]; then
-  cmake --preset plugin-macos
+  cmake --preset plugin-macos "${CMAKE_EXTRA[@]}"
 else
-  cmake --preset plugin-macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+  cmake --preset plugin-macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" "${CMAKE_EXTRA[@]}"
 fi
 cmake --build build/plugin-macos --config Release -j
 

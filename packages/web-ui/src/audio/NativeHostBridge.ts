@@ -3,6 +3,7 @@ import {
   FactoryPresetItem,
   FormantBridge,
   InstrumentSpecJson,
+  LicenseStatus,
   PARAM_ID_MAP,
   SolvedMeshBundle,
   SynthParamsJson,
@@ -38,17 +39,37 @@ export class NativeHostBridge implements FormantBridge {
 
   private telemetryCb: ((frame: VisualTelemetryFrame) => void) | null = null;
   private solvedCb: ((bundle: SolvedMeshBundle) => void) | null = null;
-  private pendingInitResolve: ((res: { presets: FactoryPresetItem[]; audioReady: boolean; pluginMode?: 'instrument' | 'fx' }) => void) | null = null;
+  private pendingInitResolve: ((res: {
+    presets: FactoryPresetItem[];
+    audioReady: boolean;
+    pluginMode?: 'instrument' | 'fx';
+    license?: LicenseStatus;
+  }) => void) | null = null;
   private pendingSolveResolve: ((bundle: SolvedMeshBundle) => void) | null = null;
   private pendingCaptureResolve: ((res: CaptureResult) => void) | null = null;
   private pendingWavResolve: ((res: { blob: Blob; sampleRate: number; frames: number } | null) => void) | null = null;
+  private pendingLicenseResolve: ((res: LicenseStatus) => void) | null = null;
 
   /** Desktop hosts can resize their window; on iOS the system owns the size, so this stays undefined. */
   readonly requestWindowSize?: (width: number, height: number) => void;
+  readonly activateLicense?: (key: string) => Promise<LicenseStatus>;
+  readonly deactivateLicense?: () => Promise<LicenseStatus>;
+  readonly openExternalUrl?: (url: string) => void;
 
   constructor(hostPlatform: HostPlatform) {
     if (hostPlatform !== 'ios') {
       this.requestWindowSize = (width, height) => this.sendToHost('resize-window', { width, height });
+      this.activateLicense = (key: string) =>
+        new Promise((resolve) => {
+          this.pendingLicenseResolve = resolve;
+          this.sendToHost('license-activate', { key });
+        });
+      this.deactivateLicense = () =>
+        new Promise((resolve) => {
+          this.pendingLicenseResolve = resolve;
+          this.sendToHost('license-deactivate', {});
+        });
+      this.openExternalUrl = (url: string) => this.sendToHost('open-external-url', { url });
     }
   }
 
@@ -60,13 +81,19 @@ export class NativeHostBridge implements FormantBridge {
     }
   }
 
-  async init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean; pluginMode?: 'instrument' | 'fx' }> {
+  async init(): Promise<{
+    presets: FactoryPresetItem[];
+    audioReady: boolean;
+    pluginMode?: 'instrument' | 'fx';
+    license?: LicenseStatus;
+  }> {
     window.__formantReceiveNative = (msg) => {
       if (msg.type === 'init-response' && this.pendingInitResolve) {
         this.pendingInitResolve({
           presets: msg.payload.presets,
           audioReady: true,
-          pluginMode: msg.payload.pluginMode === 'fx' ? 'fx' : 'instrument'
+          pluginMode: msg.payload.pluginMode === 'fx' ? 'fx' : 'instrument',
+          license: msg.payload.license as LicenseStatus | undefined
         });
         this.pendingInitResolve = null;
       } else if (msg.type === 'solved-mesh') {
@@ -109,6 +136,17 @@ export class NativeHostBridge implements FormantBridge {
           this.pendingWavResolve(null);
         }
         this.pendingWavResolve = null;
+      } else if (msg.type === 'license-result' && this.pendingLicenseResolve) {
+        const res = msg.payload || {};
+        this.pendingLicenseResolve({
+          required: Boolean(res.required),
+          licensed: Boolean(res.licensed),
+          email: typeof res.email === 'string' ? res.email : '',
+          keyMasked: typeof res.keyMasked === 'string' ? res.keyMasked : '',
+          checkoutUrl: typeof res.checkoutUrl === 'string' ? res.checkoutUrl : '',
+          error: typeof res.error === 'string' ? res.error : ''
+        });
+        this.pendingLicenseResolve = null;
       }
     };
 

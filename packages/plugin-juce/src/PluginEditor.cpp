@@ -1,4 +1,5 @@
 #include "PluginEditor.hpp"
+#include "LicenseManager.hpp"
 
 #ifdef FORMANT_HAS_WEB_ZIP
 #include "BinaryData.h"
@@ -139,6 +140,7 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
 #else
         respPayload->setProperty("pluginMode", "instrument");
 #endif
+        respPayload->setProperty("license", ff::plugin::LicenseManager::getStatus().toVar());
 
         auto* env = new juce::DynamicObject();
         env->setProperty("type", "init-response");
@@ -207,6 +209,32 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
         const int w = std::clamp(static_cast<int>(payload["width"]), 820, 2560);
         const int h = std::clamp(static_cast<int>(payload["height"]), 540, 1600);
         setSize(w, h);
+#endif
+    } else if (type == "license-activate") {
+        const juce::String key = payload["key"].toString();
+        juce::Component::SafePointer<FormantForgeEditor> safeThis(this);
+        ff::plugin::LicenseManager::activateAsync(key, [safeThis](ff::plugin::LicenseStatus st) {
+            if (safeThis == nullptr) return;
+            auto* msgOut = new juce::DynamicObject();
+            msgOut->setProperty("type", "license-result");
+            msgOut->setProperty("payload", st.toVar());
+            safeThis->webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msgOut));
+        });
+    } else if (type == "license-deactivate") {
+        juce::Component::SafePointer<FormantForgeEditor> safeThis(this);
+        ff::plugin::LicenseManager::deactivateAsync([safeThis](ff::plugin::LicenseStatus st) {
+            if (safeThis == nullptr) return;
+            auto* msgOut = new juce::DynamicObject();
+            msgOut->setProperty("type", "license-result");
+            msgOut->setProperty("payload", st.toVar());
+            safeThis->webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msgOut));
+        });
+    } else if (type == "open-external-url") {
+#if !JUCE_IOS
+        const juce::String targetUrl = payload["url"].toString().trim();
+        if (targetUrl.startsWithIgnoreCase("https://")) {
+            juce::URL(targetUrl).launchInDefaultBrowser();
+        }
 #endif
     }
 }

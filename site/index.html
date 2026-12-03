@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FormantForge — 3D Physical Acoustic Synthesizer &amp; FX</title>
+  <meta name="description" content="Real-time 3D Finite Element Method modal physical modeling synthesizer &amp; resonator FX for macOS (VST3/AU/Standalone) and iPadOS/iOS (AUv3)." />
+  <style>
+    :root {
+      --bg-stage: #070b11;
+      --bg-panel: #0d131f;
+      --bg-control: #131c2e;
+      --border: #1e2b42;
+      --cyan: #3df2ff;
+      --cyan-dim: rgba(61, 242, 255, 0.14);
+      --amber: #f4b860;
+      --amber-dim: rgba(244, 184, 96, 0.15);
+      --text: #e7effa;
+      --muted: #b0c2db;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 50% 0%, #101b2e 0%, var(--bg-stage) 58%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Hiragino Sans", sans-serif;
+      line-height: 1.6;
+    }
+    a { color: inherit; text-decoration: none; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 20px 0; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 20px; letter-spacing: -0.02em; }
+    .brand-serif { font-family: "STIX Two Text", Georgia, serif; }
+    .brand-accent { color: var(--cyan); }
+    nav { display: flex; gap: 20px; font-size: 14px; color: var(--muted); }
+    nav a:hover { color: var(--text); }
+    .hero { padding: 72px 0 56px; text-align: center; }
+    .badge {
+      display: inline-block; padding: 4px 12px; border-radius: 999px;
+      border: 1px solid rgba(61, 242, 255, 0.35); background: var(--cyan-dim);
+      color: var(--cyan); font-size: 12px; font-weight: 600; letter-spacing: 0.04em;
+    }
+    h1 {
+      margin: 18px auto 16px; max-width: 780px;
+      font-family: "STIX Two Text", Georgia, serif;
+      font-size: clamp(34px, 5vw, 54px); line-height: 1.12; font-weight: 600;
+    }
+    .lead { max-width: 660px; margin: 0 auto 30px; color: var(--muted); font-size: 17px; }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 13px 24px; border-radius: 9px; font-weight: 600; font-size: 15px;
+      border: 1px solid var(--border); background: var(--bg-control);
+      transition: transform 0.14s, border-color 0.14s, background 0.14s;
+    }
+    .btn:hover { transform: translateY(-1px); border-color: var(--cyan); }
+    .btn-primary {
+      background-color: var(--cyan);
+      background-image: linear-gradient(135deg, #25b8d9, var(--cyan));
+      color: #061018; border-color: transparent;
+    }
+    .btn-amber {
+      background: var(--amber-dim); border-color: rgba(244, 184, 96, 0.55); color: var(--amber);
+    }
+    .pillars-head { text-align: center; font-family: "STIX Two Text", Georgia, serif; font-size: 28px; margin: 12px 0 20px; }
+    .pillars {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 18px; margin: 0 0 64px;
+    }
+    .card {
+      background: var(--bg-panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 24px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 17px; color: var(--text); }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .tag { font-size: 11px; font-weight: 700; color: var(--cyan); letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 8px; }
+    .pricing { padding: 48px 0 72px; border-top: 1px solid var(--border); }
+    .pricing h2 { text-align: center; font-family: "STIX Two Text", Georgia, serif; font-size: 32px; margin: 0 0 10px; }
+    .pricing-sub { text-align: center; color: var(--muted); margin: 0 0 32px; font-size: 15px; }
+    .price-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; }
+    .price-card { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; padding: 26px; display: flex; flex-direction: column; }
+    .price-card.featured { border-color: var(--cyan); box-shadow: 0 0 32px rgba(61, 242, 255, 0.09); }
+    .price-num { font-size: 36px; font-weight: 700; margin: 10px 0 4px; font-variant-numeric: tabular-nums; }
+    .price-strike { font-size: 18px; color: var(--muted); text-decoration: line-through; margin-left: 8px; font-weight: 500; }
+    ul { padding-left: 18px; color: var(--muted); font-size: 14px; flex: 1; }
+    li { margin-bottom: 6px; }
+    footer {
+      border-top: 1px solid var(--border); padding: 26px 0 40px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+      color: var(--muted); font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="#">
+        <svg viewBox="0 0 256 256" width="26" height="26" aria-hidden="true">
+          <path fill="#3df2ff" d="M64 32 L220.14 32 L216.55 36 L206.76 40 L193.73 44 L180.25 48 L168 52 L157.65 56 L149.26 60 L142.62 64 L137.46 68 L133.54 72 L130.66 76 L128.69 80 L127.55 84 L127.22 88 L127.76 92 L129.3 96 L132.06 100 L136.37 104 L142.67 108 L151.34 112 L162.23 116 L173.57 120 L181.21 124 L180.72 128 L172.08 132 L159.71 136 L147.75 140 L137.93 144 L130.39 148 L124.71 152 L120.43 156 L117.16 160 L114.63 164 L112.64 168 L111.05 172 L109.75 176 L108.68 180 L107.8 184 L107.05 188 L106.41 192 L105.86 196 L105.38 200 L104.97 204 L104.6 208 L104.28 212 L103.99 216 L103.73 220 L103.5 224 L64 224 Z"/>
+        </svg>
+        <span class="brand-serif">Formant<span class="brand-accent">Forge</span></span>
+      </a>
+      <nav>
+        <a href="#features">Physics</a>
+        <a href="#pricing">Pricing</a>
+        <a href="./demo/?edition=trial">Browser Demo</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <span class="badge">v2.1 · MACOS VST3 / AU + IPADOS AUV3</span>
+      <h1>Sculpt any 3D object.<br />Hear its real physical modes.</h1>
+      <p class="lead">
+        FormantForge solves real Finite Element eigenmodes of 3D instruments and imported .OBJ/.STL meshes, then excites them with Hertzian impacts, bows, coupled waveguide strings, and unbaffled acoustic radiation.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="./demo/?edition=trial">Try Live in Browser (Free WASM)</a>
+        <a class="btn btn-amber" href="https://altviewaudio.lemonsqueezy.com" target="_blank" rel="noopener noreferrer">Buy macOS Plugin — $49 Launch ($79)</a>
+        <a class="btn" href="#pricing">iOS / iPadOS AUv3</a>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2 class="pillars-head">Built on Real Acoustic Physics</h2>
+      <div class="pillars">
+        <article class="card">
+          <div class="tag">01 · SI FEM Solver</div>
+          <h3>True Structural Physics</h3>
+          <p>DKT curved shell elements, incompatible-mode hex8 solids, Helmholtz cavities, thermoelastic + fluid damping, and Padé-regularized KHI radiation.</p>
+        </article>
+        <article class="card">
+          <div class="tag">02 · Interactive Viewport</div>
+          <h3>3D PBR Stage &amp; Chladni View</h3>
+          <p>Strike anywhere on the mesh, drag bridges in 3D, sculpt outlines live in the Workshop, or inspect Chladni nodal contours and displacement phase maps.</p>
+        </article>
+        <article class="card">
+          <div class="tag">03 · Instrument + FX</div>
+          <h3>Play or Resonate Any Audio</h3>
+          <p>Includes both FormantForge Synth (Instrument) and FormantForge FX (Resonator) as Universal macOS VST3/AU binaries plus iPad/iPhone AUv3.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="pricing" id="pricing">
+      <h2>Simple One-Time Pricing</h2>
+      <p class="pricing-sub">No subscriptions. Try the physics engine right in your browser before buying.</p>
+      <div class="price-grid">
+        <div class="price-card">
+          <div class="tag">Browser WASM</div>
+          <h3>Live Trial</h3>
+          <div class="price-num">Free</div>
+          <ul>
+            <li>Instant zero-install WebAssembly demo</li>
+            <li>4 flagship instruments unlocked</li>
+            <li>Full 3D strike, PBR &amp; Chladni visualization</li>
+          </ul>
+          <a class="btn" href="./demo/?edition=trial">Launch Browser Demo</a>
+        </div>
+
+        <div class="price-card featured">
+          <div class="tag">macOS · VST3 / AU / Standalone + FX</div>
+          <h3>FormantForge Desktop</h3>
+          <div class="price-num">$49<span class="price-strike">$79</span></div>
+          <ul>
+            <li>Launch intro discount (save $30)</li>
+            <li>All 16+ instruments + Workshop + .OBJ/.STL import</li>
+            <li>Includes FormantForge &amp; FormantForge FX</li>
+            <li>Universal Binary (Apple Silicon + Intel)</li>
+          </ul>
+          <a class="btn btn-primary" href="https://altviewaudio.lemonsqueezy.com" target="_blank" rel="noopener noreferrer">Buy via Lemon Squeezy</a>
+        </div>
+
+        <div class="price-card">
+          <div class="tag">iPadOS &amp; iOS · App Store</div>
+          <h3>FormantForge Mobile</h3>
+          <div class="price-num">$19.99</div>
+          <ul>
+            <li>Standalone app + AUv3 plugin</li>
+            <li>Touch velocity strike &amp; MPE support</li>
+            <li>Built cleanly with native App Store distribution</li>
+          </ul>
+          <a class="btn" href="#pricing">App Store (Submitting)</a>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>© Altview Audio · FormantForge v2.1.0</span>
+      <span><a href="./demo/?edition=trial">Web Trial</a> · <a href="mailto:support@altviewaudio.com">Support</a></span>
+    </footer>
+  </div>
+</body>
+</html>

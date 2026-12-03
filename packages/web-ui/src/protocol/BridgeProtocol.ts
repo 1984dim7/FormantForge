@@ -181,9 +181,23 @@ export interface CaptureResult {
   durationSec: number;
 }
 
+export interface LicenseStatus {
+  required: boolean;
+  licensed: boolean;
+  email?: string;
+  keyMasked?: string;
+  checkoutUrl?: string;
+  error?: string;
+}
+
 export interface FormantBridge {
   readonly backendKind: 'browser-wasm' | 'native-host';
-  init(): Promise<{ presets: FactoryPresetItem[]; audioReady: boolean; pluginMode?: 'instrument' | 'fx' }>;
+  init(): Promise<{
+    presets: FactoryPresetItem[];
+    audioReady: boolean;
+    pluginMode?: 'instrument' | 'fx';
+    license?: LicenseStatus;
+  }>;
   unlockAudio(): Promise<boolean>;
   solveSpec(spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
   solveCustomMesh(bytes: Uint8Array, filename: string, spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
@@ -201,6 +215,9 @@ export interface FormantBridge {
   requestWindowSize?(width: number, height: number): void;
   onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void;
   onSolvedFromHost?(cb: (bundle: SolvedMeshBundle) => void): void;
+  activateLicense?(key: string): Promise<LicenseStatus>;
+  deactivateLicense?(): Promise<LicenseStatus>;
+  openExternalUrl?(url: string): void;
   /** Browser-only stereo recorder. Absent on native hosts. */
   readonly canRecord?: boolean;
   startRecording?(): Promise<boolean>;
