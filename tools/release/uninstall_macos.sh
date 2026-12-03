@@ -28,7 +28,7 @@ restarts AudioComponentRegistrar.
 Options:
   --dry-run, -n   List matching installed files and receipts without deleting anything
   --yes, -y       Skip interactive confirmation prompt
-  --purge-data    Also remove user license & app data (~/"Library/Application Support/Altview Audio/FormantForge")
+  --purge-data    Also remove user license & app data (~/Library/Altview Audio/FormantForge)
 EOF
       exit 0
       ;;
@@ -69,9 +69,10 @@ if [[ ${#LEGACY_LOCALIZED[@]} -gt 0 ]]; then
   CANDIDATES+=("${LEGACY_LOCALIZED[@]}")
 fi
 
-USER_DATA_DIR="$HOME/Library/Application Support/Altview Audio/FormantForge"
+USER_LICENSE_DIR="$HOME/Library/Altview Audio/FormantForge"
+USER_SUPPORT_DIR="$HOME/Library/Application Support/Altview Audio/FormantForge"
 if [[ "$PURGE_DATA" == "1" ]]; then
-  CANDIDATES+=("$USER_DATA_DIR")
+  CANDIDATES+=("$USER_LICENSE_DIR" "$USER_SUPPORT_DIR")
 fi
 
 # Clean up the pkg-installed uninstaller directory last so self-removal works cleanly.
@@ -175,8 +176,8 @@ fi
 echo "Refreshing macOS Audio Unit cache (AudioComponentRegistrar)..."
 killall -9 AudioComponentRegistrar 2>/dev/null || true
 
-if [[ "$PURGE_DATA" != "1" && -d "$USER_DATA_DIR" ]]; then
-  echo "Note: License & user data preserved at $USER_DATA_DIR (pass --purge-data to remove)."
+if [[ "$PURGE_DATA" != "1" ]] && [[ -d "$USER_LICENSE_DIR" || -d "$USER_SUPPORT_DIR" ]]; then
+  echo "Note: License & user data preserved under $HOME/Library/{Altview Audio,Application Support/Altview Audio}/FormantForge (pass --purge-data to remove)."
 fi
 
 echo "Done. FormantForge has been uninstalled."

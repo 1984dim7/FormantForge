@@ -65,6 +65,13 @@ To build an unlocked local test installer without activation gate:
 ./tools/release/build_macos_installer.sh --fast-local --dev-unlocked
 ```
 
+Or test the exact release-gated (`FORMANT_REQUIRE_LICENSE=ON`) build unlocked or locked on your own Mac using your local signing JWK:
+```bash
+node tools/release/issue_owner_key.mjs --install  # unlock locally via ~/Library/Altview Audio/FormantForge/license.json
+node tools/release/issue_owner_key.mjs --remove   # switch back to locked Trial mode
+node tools/release/issue_owner_key.mjs --print    # print a fresh key to paste into the UI
+```
+
 ---
 
 ## 4. Deploy Landing Page + Free Browser Trial Demo (Cloudflare Workers)
