@@ -225,10 +225,10 @@ export const DICT = {
 
     // Trial Modal
     trialTitle: 'FormantForge License & Trial',
-    trialMessage: '4 flagship instruments (Piano, Guitar, Bell, Flute) and full real-time 3D/DSP tweaking are unlocked in Trial mode. Activate a Lemon Squeezy license ($49 launch / $79 regular for macOS VST3/AU/Standalone + FX) to unlock all 16+ instruments, Preset Save/Export, and custom .OBJ/.STL import.',
+    trialMessage: '4 flagship instruments (Piano, Guitar, Bell, Flute) and full real-time 3D/DSP tweaking are unlocked in Trial mode. Enter a license key ($49 launch / $79 regular for macOS VST3/AU/Standalone + FX) to unlock all 16+ instruments, Preset Save/Export, and custom .OBJ/.STL import.',
     trialLockedOption: ' (Full Edition)',
     licSectionTitle: 'License & Activation',
-    licKeyPlaceholder: 'Paste Lemon Squeezy license key...',
+    licKeyPlaceholder: 'Paste your license key (FF1-...)',
     licActivateBtn: 'Activate License',
     licActivatingBtn: 'Activating...',
     licDeactivateBtn: 'Deactivate This Mac',
@@ -441,7 +441,7 @@ export const DICT = {
     trialTitle: 'FormantForge 体験版・ライセンス認証',
     trialMessage: '体験版では代表4楽器（ピアノ・ギター・鐘・フルート）とリアルタイム 3D/DSP 操作が利用できます。製品版（macOS VST3/AU + FX 同梱・ローンチ特価 $49 / 定価 $79）のライセンスキーを入力すると、全16種以上の楽器・プリセット保存・外部 .OBJ/.STL 読込がすべて解放されます。',
     trialLockedOption: '（製品版限定）',
-    licSectionTitle: 'ライセンス認証 (Lemon Squeezy)',
+    licSectionTitle: 'ライセンス認証',
     licKeyPlaceholder: 'ライセンスキーを入力...',
     licActivateBtn: 'ライセンスを有効化',
     licActivatingBtn: '認証中...',

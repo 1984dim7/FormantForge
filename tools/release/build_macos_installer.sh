@@ -19,17 +19,12 @@ REQUIRE_LIC="${FORMANT_REQUIRE_LICENSE:-ON}"
 if [[ "$DEV_UNLOCKED" == "1" ]]; then
   REQUIRE_LIC="OFF"
 fi
-# Values from set_store.sh; explicit environment variables still win.
-if [[ -f "$ROOT_DIR/tools/release/store.env" ]]; then
-  _env_url="${FORMANT_CHECKOUT_URL:-}"
-  _env_id="${FORMANT_LEMON_STORE_ID:-}"
+# Buy-button URL from set_store.sh; an explicit FORMANT_CHECKOUT_URL still wins.
+if [[ -z "${FORMANT_CHECKOUT_URL:-}" && -f "$ROOT_DIR/tools/release/store.env" ]]; then
   # shellcheck source=/dev/null
   source "$ROOT_DIR/tools/release/store.env"
-  FORMANT_CHECKOUT_URL="${_env_url:-$FORMANT_CHECKOUT_URL}"
-  FORMANT_LEMON_STORE_ID="${_env_id:-$FORMANT_LEMON_STORE_ID}"
 fi
-LEMON_STORE_ID="${FORMANT_LEMON_STORE_ID:-}"
-CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://altviewaudio.lemonsqueezy.com}"
+CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://formantforge.ormant-orge.workers.dev/#pricing}"
 
 OUT_DIR="$ROOT_DIR/dist-installer"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/formantforge-pkg.XXXXXX")"
@@ -41,7 +36,6 @@ npm --prefix packages/web-ui run build
 
 CMAKE_EXTRA=(
   "-DFORMANT_REQUIRE_LICENSE=$REQUIRE_LIC"
-  "-DFORMANT_LEMON_STORE_ID=$LEMON_STORE_ID"
   "-DFORMANT_CHECKOUT_URL=$CHECKOUT_URL"
 )
 if [[ "$FAST_LOCAL" == "1" ]]; then

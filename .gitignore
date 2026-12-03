@@ -21,3 +21,7 @@ xcuserdata/
 SamsSimpleInstruments.zip
 # brand: final marks + build_brand.py are tracked; the exploration rounds stay local
 docs/brand/logo-exploration/
+
+# Wrangler local state
+.wrangler/
+site-worker/.wrangler/

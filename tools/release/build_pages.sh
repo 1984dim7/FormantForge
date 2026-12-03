@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the public site: landing page at / and the free browser trial at /demo/.
-# Output: build/pages-deploy/  (live at https://formantforge.ormant-orge.workers.dev).
+# Output: build/pages-deploy/, served with the license Worker at https://formantforge.ormant-orge.workers.dev
 #
 #   ./tools/release/build_pages.sh            # build only
 #   ./tools/release/build_pages.sh --deploy   # build, then publish as a Cloudflare Workers static site (needs `npx wrangler login` once)
@@ -11,8 +11,7 @@ cd "$ROOT_DIR"
 
 # shellcheck source=/dev/null
 [[ -f tools/release/store.env ]] && source tools/release/store.env
-CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://altviewaudio.lemonsqueezy.com}"
-PROJECT="${CF_PAGES_PROJECT:-formantforge}"
+CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://formantforge.ormant-orge.workers.dev/#pricing}"
 
 VITE_EDITION=trial VITE_CHECKOUT_URL="$CHECKOUT_URL" \
   npm --prefix packages/web-ui run build
@@ -28,6 +27,6 @@ printf '/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-P
 echo "Built $OUT  (checkout: $CHECKOUT_URL)"
 
 if [[ "${1:-}" == "--deploy" ]]; then
-  # Cloudflare Pages now hands new projects to Workers; deploy the folder as Workers static assets.
-  npx --yes wrangler deploy --assets "$OUT" --name "$PROJECT" --compatibility-date 2026-12-01
+  # Static site + /api/license, see site-worker/wrangler.jsonc.
+  npx --yes wrangler deploy --config site-worker/wrangler.jsonc
 fi

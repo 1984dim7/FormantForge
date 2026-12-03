@@ -1,0 +1,16 @@
+{
+  // Deployed by ./tools/release/build_pages.sh --deploy (builds ../build/pages-deploy first).
+  "name": "formantforge",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../build/pages-deploy",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    // Fill in after creating the product and the macOS download (see LAUNCH_PLAYBOOK.md).
+    "STRIPE_PRODUCT_ID": "",
+    "DOWNLOAD_URL": ""
+  }
+}

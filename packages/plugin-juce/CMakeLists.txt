@@ -19,9 +19,11 @@ endif()
 # For device / TestFlight builds pass -DFORMANT_IOS_DEVELOPMENT_TEAM=<10-char Team ID>.
 set(FORMANT_IOS_DEVELOPMENT_TEAM "" CACHE STRING "Apple Developer Team ID for signed iOS builds")
 
-option(FORMANT_REQUIRE_LICENSE "Require Lemon Squeezy license activation on desktop" OFF)
-set(FORMANT_LEMON_STORE_ID "" CACHE STRING "Optional Lemon Squeezy numeric store_id check")
-set(FORMANT_CHECKOUT_URL "https://altviewaudio.lemonsqueezy.com" CACHE STRING "Lemon Squeezy checkout URL")
+option(FORMANT_REQUIRE_LICENSE "Require a signed license key on desktop" OFF)
+# Public half of the key site-worker signs license keys with (P-256, raw, base64).
+# The private half lives outside the repo: ~/Library/Application Support/FormantForge-release/
+set(FORMANT_LICENSE_PUBKEY "BLfEkD+nCIVageMGnawNDoLxeyO1AtxYjuVJ4d1/+pS5WDM5KxlF4NgMYbmi0B+GBW2pzdfRIPQqQVL13BvqNCM=" CACHE STRING "License verification public key")
+set(FORMANT_CHECKOUT_URL "https://formantforge.ormant-orge.workers.dev/#pricing" CACHE STRING "Where the Buy button goes")
 set(_ff_require_license_num 0)
 if(FORMANT_REQUIRE_LICENSE)
     set(_ff_require_license_num 1)
@@ -91,12 +93,13 @@ target_sources(FormantForgePlugin
         src/PluginProcessor.cpp
         src/PluginEditor.cpp
         src/LicenseManager.cpp
+        src/LicenseVerify.cpp
 )
 
 target_compile_definitions(FormantForgePlugin
     PRIVATE
         FORMANT_REQUIRE_LICENSE=${_ff_require_license_num}
-        FORMANT_LEMON_STORE_ID="${FORMANT_LEMON_STORE_ID}"
+        FORMANT_LICENSE_PUBKEY="${FORMANT_LICENSE_PUBKEY}"
         FORMANT_CHECKOUT_URL="${FORMANT_CHECKOUT_URL}"
     PUBLIC
         JUCE_WEB_BROWSER=1
@@ -109,6 +112,7 @@ target_link_libraries(FormantForgePlugin
         formant_core
         juce::juce_audio_utils
         juce::juce_gui_extra
+        "-framework Security"
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -143,13 +147,14 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
             src/PluginProcessor.cpp
             src/PluginEditor.cpp
             src/LicenseManager.cpp
+            src/LicenseVerify.cpp
     )
 
     target_compile_definitions(FormantForgeFX
         PRIVATE
             FORMANT_IS_FX=1
             FORMANT_REQUIRE_LICENSE=${_ff_require_license_num}
-            FORMANT_LEMON_STORE_ID="${FORMANT_LEMON_STORE_ID}"
+            FORMANT_LICENSE_PUBKEY="${FORMANT_LICENSE_PUBKEY}"
             FORMANT_CHECKOUT_URL="${FORMANT_CHECKOUT_URL}"
         PUBLIC
             JUCE_WEB_BROWSER=1
@@ -162,6 +167,7 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
             formant_core
             juce::juce_audio_utils
             juce::juce_gui_extra
+            "-framework Security"
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags

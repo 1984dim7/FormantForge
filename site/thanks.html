@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>Your license — FormantForge</title>
+  <link rel="stylesheet" href="./legal.css" />
+  <style>
+    .keybox {
+      background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px; margin: 12px 0; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 13px; color: var(--text); word-break: break-all; user-select: all;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 24px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px; border-radius: 9px;
+      font: 600 15px/1 inherit; font-family: inherit; cursor: pointer; text-decoration: none;
+      border: 1px solid var(--border); background: #131c2e; color: var(--text);
+    }
+    .btn-primary { background: var(--cyan); color: #061018; border-color: transparent; }
+    .btn svg { width: 16px; height: 16px; }
+    .status { color: var(--muted); }
+    .error { color: #ffb4a8; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header><a href="./">FormantForge</a></header>
+  <main>
+    <h1>Thank you for buying FormantForge</h1>
+    <p class="status" id="status">Getting your license key…</p>
+
+    <section id="ready" hidden>
+      <h2>1. Your license key</h2>
+      <p>Save it somewhere safe, such as your password manager. It is tied to <strong id="email"></strong>.</p>
+      <div class="keybox" id="key"></div>
+      <div class="row">
+        <button class="btn btn-primary" id="copy" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
+          <span id="copy-label">Copy key</span>
+        </button>
+      </div>
+
+      <h2>2. Download and install</h2>
+      <div class="row">
+        <a class="btn" id="download" href="#">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/></svg>
+          Download for macOS (.pkg)
+        </a>
+      </div>
+
+      <h2>3. Activate</h2>
+      <p>Open FormantForge in your DAW or the standalone app. In the license window that opens at start (or Settings &gt; <em>License &amp; Activation</em>), paste the key and press <em>Activate License</em>. It works offline from then on, on each Mac you use.</p>
+    </section>
+
+    <p>Lost this page? Email <a href="mailto:1984dim7@gmail.com">1984dim7@gmail.com</a> with your order receipt and we will send the key again.</p>
+  </main>
+  <footer>
+    <span>© Altview Audio</span>
+    <a href="./">Home</a><a href="./refund.html">Refund Policy</a><a href="./terms.html">Terms</a><a href="./privacy.html">Privacy</a>
+  </footer>
+</div>
+<script>
+(async () => {
+  const status = document.getElementById('status');
+  const id = new URLSearchParams(location.search).get('session_id');
+  if (!id) { status.textContent = 'No order reference in this link. Use the link from your payment confirmation.'; status.className = 'error'; return; }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const r = await fetch('/api/license?session_id=' + encodeURIComponent(id));
+      const data = await r.json();
+      if (r.ok) {
+        document.getElementById('key').textContent = data.key;
+        document.getElementById('email').textContent = data.email || 'your order';
+        const dl = document.getElementById('download');
+        if (data.download) dl.href = data.download; else dl.hidden = true;
+        status.hidden = true;
+        document.getElementById('ready').hidden = false;
+        return;
+      }
+      if (r.status !== 409 && r.status !== 502) { status.textContent = data.error; status.className = 'error'; return; }
+      status.textContent = data.error;
+    } catch { status.textContent = 'Connection problem. Retrying…'; }
+    await new Promise((res) => setTimeout(res, 3000));
+  }
+  status.className = 'error';
+})();
+document.getElementById('copy').addEventListener('click', async () => {
+  await navigator.clipboard.writeText(document.getElementById('key').textContent);
+  document.getElementById('copy-label').textContent = 'Copied';
+});
+</script>
+</body>
+</html>

@@ -26,7 +26,7 @@ struct LicenseStatus {
 };
 
 /**
- * UI / background-thread Lemon Squeezy license activation and offline storage.
+ * UI-thread offline license check (signed keys, see LicenseVerify.hpp) and storage.
  * Never called from the real-time audio thread. On iOS, license activation via
  * external checkout is disabled and the app always reports unlocked status.
  */

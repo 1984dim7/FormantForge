@@ -1,7 +1,7 @@
 # FormantForge Commercial Launch & Distribution Playbook
 
 Target pricing:
-- **macOS (Instrument + FX / VST3, AUv2, Standalone)**: **$49 launch** → **$79 regular** (one-time via Lemon Squeezy MoR)
+- **macOS (Instrument + FX / VST3, AUv2, Standalone)**: **$49 launch** → **$79 regular** (one-time via Stripe Managed Payments, Stripe is Merchant of Record)
 - **iOS / iPadOS (Standalone + AUv3)**: **$14.99 – $19.99** (App Store, **zero external license/payment UI**)
 - **Web Browser WASM Demo (`?edition=trial`)**: **Free** (4 instruments unlocked)
 
@@ -20,18 +20,31 @@ xcrun notarytool store-credentials "AC_PASSWORD" \
 
 ---
 
-## 2. Lemon Squeezy Setup
+## 2. Stripe Managed Payments + License Keys
 
-1. Create Store on **Lemon Squeezy** (Merchant of Record handles EU VAT / US sales tax automatically).
-2. Create Product **FormantForge Desktop (macOS)** (`$79`, launch promo code or intro price `$49`).
-3. Under Product Settings:
-   - Enable **Generate license keys** (recommended limit: `3` activations per key for studio + laptop).
-   - Note your numeric **Store ID** and **Checkout URL** (e.g. `https://altviewaudio.lemonsqueezy.com/buy/...`).
-4. Wire both into every build and the landing page in one step:
+Lemon Squeezy stopped taking new stores (Nov 2026) and stops payments on 2027-03-31, so FormantForge sells through **Stripe Managed Payments** (Stripe is Merchant of Record: EU VAT, US sales tax). Managed Payments does not issue license keys or deliver files, so this repo does both:
+
+- **Keys**: `FF1-<payload>.<signature>`, ECDSA P-256. `site-worker` signs them after a paid checkout; the app checks them offline (`packages/plugin-juce/src/LicenseVerify.cpp`, Apple Security framework). No activation server, no per-machine limit; the key carries the buyer's email.
+- **Signing key**: private half at `~/Library/Application Support/FormantForge-release/license-signing-key.jwk` (back it up in a password manager: losing it means new keys need a new app build). Public half is `FORMANT_LICENSE_PUBKEY` in `packages/plugin-juce/CMakeLists.txt`.
+- **Test**: `./tools/release/license_test/run.sh` (Worker signs, app verifies; tampered and foreign keys rejected; Worker against a stubbed Stripe).
+
+Setup, once:
+1. Stripe: create the product **FormantForge Desktop (macOS)**, price **USD 79, one-time** (launch $49 as a coupon).
+2. Stripe: create a **Payment Link** for it. Under *After payment*, choose *Don't show confirmation page* and redirect to
+   `https://formantforge.ormant-orge.workers.dev/thanks?session_id={CHECKOUT_SESSION_ID}`
+3. Stripe: Developers > API keys > **Create restricted key**, permission *Checkout Sessions: Read* only.
+4. Give the Worker its two secrets (each command prompts; paste the value there, never in a file):
    ```bash
-   ./tools/release/set_store.sh https://<store>.lemonsqueezy.com/buy/<id> <store_id>
+   npx wrangler secret put STRIPE_SECRET_KEY --config site-worker/wrangler.jsonc
    ```
-   This writes `tools/release/store.env` (read by the installer and site build scripts) and rewrites the buy links in `site/index.html`. Commit both.
+   ```bash
+   npx wrangler secret put LICENSE_PRIVATE_JWK --config site-worker/wrangler.jsonc < "$HOME/Library/Application Support/FormantForge-release/license-signing-key.jwk"
+   ```
+5. Wire the link, product and download into the site and Worker, then deploy (section 4):
+   ```bash
+   ./tools/release/set_store.sh https://buy.stripe.com/<link> prod_<id> https://github.com/1984dim7/FormantForge/releases/download/v2.1.0/FormantForge-2.1.0-macOS.pkg
+   ```
+   The `.pkg` can be public: it does nothing without a key.
 
 ---
 
@@ -45,7 +58,7 @@ FORMANT_REQUIRE_LICENSE="ON" \
 ./tools/release/build_macos_installer.sh
 ```
 
-Output file: `dist-installer/FormantForge-2.1.0-macOS.pkg` — upload this `.pkg` (plus `Uninstall FormantForge.command` if desired, or zip them together) directly as the Lemon Squeezy downloadable file.
+Output file: `dist-installer/FormantForge-2.1.0-macOS.pkg` — upload this `.pkg` (plus `Uninstall FormantForge.command` if desired, or zip them together) to the download URL given to `set_store.sh` (for example a GitHub Release).
 
 To build an unlocked local test installer without activation gate:
 ```bash
@@ -58,8 +71,9 @@ To build an unlocked local test installer without activation gate:
 
 ```bash
 ./tools/release/build_pages.sh            # builds build/pages-deploy/
-./tools/release/build_pages.sh --deploy   # same, then publishes to https://formantforge.ormant-orge.workers.dev (run `npx wrangler login` once first)
+./tools/release/build_pages.sh --deploy   # same, then publishes site + license Worker to https://formantforge.ormant-orge.workers.dev (run `npx wrangler login` once first)
 ```
 
 - `/` serves `site/index.html`; `/refund`, `/terms`, `/privacy` are the policy pages Stripe reviews
+- `/thanks?session_id=...` shows the buyer their key and download (from `/api/license`)
 - `/demo/?edition=trial` runs the WASM synth in the visitor's browser (a `_headers` file adds the cross-origin isolation headers)

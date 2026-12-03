@@ -1,17 +1,17 @@
 #include "LicenseManager.hpp"
+#include "LicenseVerify.hpp"
 #include <juce_events/juce_events.h>
-#include <thread>
 
 #ifndef FORMANT_REQUIRE_LICENSE
 #define FORMANT_REQUIRE_LICENSE 0
 #endif
 
-#ifndef FORMANT_LEMON_STORE_ID
-#define FORMANT_LEMON_STORE_ID ""
+#ifndef FORMANT_LICENSE_PUBKEY
+#define FORMANT_LICENSE_PUBKEY ""
 #endif
 
 #ifndef FORMANT_CHECKOUT_URL
-#define FORMANT_CHECKOUT_URL "https://altviewaudio.lemonsqueezy.com"
+#define FORMANT_CHECKOUT_URL "https://formantforge.ormant-orge.workers.dev/#pricing"
 #endif
 
 namespace ff::plugin {
@@ -28,41 +28,48 @@ juce::File getLicenseFile() {
 
 juce::String maskKey(const juce::String& key) {
     const juce::String trimmed = key.trim();
-    if (trimmed.length() <= 4) return "****";
-    return "****-" + trimmed.substring(trimmed.length() - 4);
+    if (trimmed.length() <= 6) return "****";
+    return "FF1-****" + trimmed.substring(trimmed.length() - 6);
 }
 
-struct StoredLicense {
-    juce::String licenseKey;
-    juce::String instanceId;
+struct CheckedKey {
+    bool valid = false;
     juce::String email;
+    juce::String error;
 };
 
-StoredLicense loadStoredLicense() {
-    StoredLicense out;
-    const juce::File file = getLicenseFile();
-    if (!file.existsAsFile()) return out;
-    const juce::var parsed = juce::JSON::parse(file.loadFileAsString());
-    if (!parsed.isObject()) return out;
-    out.licenseKey = parsed["licenseKey"].toString().trim();
-    out.instanceId = parsed["instanceId"].toString().trim();
-    out.email = parsed["email"].toString().trim();
+// Offline: the key carries its own signed payload, so no server is ever asked.
+CheckedKey checkKey(const juce::String& key) {
+    CheckedKey out;
+    const auto r = verifyLicenseKey(key.toStdString(), FORMANT_LICENSE_PUBKEY);
+    if (!r.valid) {
+        out.error = juce::String(r.error);
+        return out;
+    }
+    const juce::var payload = juce::JSON::parse(juce::String::fromUTF8(r.payloadJson.c_str()));
+    if (!payload.isObject() || payload["p"].toString() != "ffdesk" || static_cast<int>(payload["v"]) != 1) {
+        out.error = "This license key is for a different product.";
+        return out;
+    }
+    out.valid = true;
+    out.email = payload["e"].toString();
     return out;
 }
 
-bool saveStoredLicense(const StoredLicense& lic) {
+juce::String loadStoredKey() {
+    const juce::File file = getLicenseFile();
+    if (!file.existsAsFile()) return {};
+    const juce::var parsed = juce::JSON::parse(file.loadFileAsString());
+    return parsed.isObject() ? parsed["licenseKey"].toString().trim() : juce::String();
+}
+
+bool saveStoredKey(const juce::String& key) {
     const juce::File file = getLicenseFile();
     file.getParentDirectory().createDirectory();
     auto* obj = new juce::DynamicObject();
-    obj->setProperty("licenseKey", lic.licenseKey);
-    obj->setProperty("instanceId", lic.instanceId);
-    obj->setProperty("email", lic.email);
+    obj->setProperty("licenseKey", key);
     obj->setProperty("activatedAt", juce::Time::getCurrentTime().toISO8601(true));
     return file.replaceWithText(juce::JSON::toString(juce::var(obj), true));
-}
-
-juce::String urlEncodeParam(const juce::String& value) {
-    return juce::URL::addEscapeChars(value, false);
 }
 #endif
 
@@ -84,12 +91,13 @@ LicenseStatus LicenseManager::getStatus() {
     return st;
 #else
     st.checkoutUrl = juce::String(FORMANT_CHECKOUT_URL);
-    const StoredLicense stored = loadStoredLicense();
-    const bool hasLocal = stored.licenseKey.isNotEmpty() && stored.instanceId.isNotEmpty();
-    st.licensed = !st.required || hasLocal;
-    if (hasLocal) {
-        st.email = stored.email;
-        st.keyMasked = maskKey(stored.licenseKey);
+    const juce::String stored = loadStoredKey();
+    // Re-checked on every read, so an edited license.json does not unlock anything.
+    const CheckedKey checked = stored.isNotEmpty() ? checkKey(stored) : CheckedKey{};
+    st.licensed = !st.required || checked.valid;
+    if (checked.valid) {
+        st.email = checked.email;
+        st.keyMasked = maskKey(stored);
     }
     return st;
 #endif
@@ -97,102 +105,32 @@ LicenseStatus LicenseManager::getStatus() {
 
 void LicenseManager::activateAsync(const juce::String& licenseKey, std::function<void(LicenseStatus)> callback) {
 #if JUCE_IOS
-    juce::MessageManager::callAsync([cb = std::move(callback)]() {
-        cb(getStatus());
-    });
     juce::ignoreUnused(licenseKey);
+    juce::MessageManager::callAsync([cb = std::move(callback)]() { cb(getStatus()); });
 #else
-    const juce::String cleanKey = licenseKey.trim();
+    const juce::String cleanKey = licenseKey.removeCharacters(" \t\r\n");
+    LicenseStatus res;
     if (cleanKey.isEmpty()) {
-        LicenseStatus err = getStatus();
-        err.error = "Please enter a license key.";
-        juce::MessageManager::callAsync([cb = std::move(callback), err]() { cb(err); });
-        return;
-    }
-
-    std::thread([cleanKey, cb = std::move(callback)]() {
-        LicenseStatus res = getStatus();
-        const juce::String hostName = juce::SystemStats::getComputerName().isNotEmpty()
-            ? juce::SystemStats::getComputerName()
-            : "FormantForge-macOS";
-        const juce::String body = "license_key=" + urlEncodeParam(cleanKey) +
-                                  "&instance_name=" + urlEncodeParam(hostName);
-
-        juce::URL endpoint("https://api.lemonsqueezy.com/v1/licenses/activate");
-        endpoint = endpoint.withPOSTData(body);
-
-        int statusCode = 0;
-        const auto opts = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inPostData)
-            .withExtraHeaders("Accept: application/json\r\nContent-Type: application/x-www-form-urlencoded")
-            .withConnectionTimeoutMs(10000)
-            .withStatusCode(&statusCode);
-
-        std::unique_ptr<juce::InputStream> stream = endpoint.createInputStream(opts);
-        const juce::String responseText = stream ? stream->readEntireStreamAsString() : juce::String();
-        const juce::var json = juce::JSON::parse(responseText);
-
-        if (!stream || !json.isObject()) {
-            res.error = "Could not reach Lemon Squeezy activation server.";
-            juce::MessageManager::callAsync([cb, res]() { cb(res); });
-            return;
-        }
-
-        const bool activated = static_cast<bool>(json["activated"]);
-        const juce::var meta = json["meta"];
-        const juce::var instance = json["instance"];
-        const juce::String instanceId = instance.isObject() ? instance["id"].toString().trim() : juce::String();
-        const juce::String expectedStore = juce::String(FORMANT_LEMON_STORE_ID).trim();
-        const juce::String actualStore = meta.isObject() ? meta["store_id"].toString().trim() : juce::String();
-
-        if (activated && instanceId.isNotEmpty() && (expectedStore.isEmpty() || actualStore == expectedStore)) {
-            StoredLicense stored;
-            stored.licenseKey = cleanKey;
-            stored.instanceId = instanceId;
-            if (meta.isObject()) stored.email = meta["customer_email"].toString().trim();
-            saveStoredLicense(stored);
+        res = getStatus();
+        res.error = "Please enter a license key.";
+    } else {
+        const CheckedKey checked = checkKey(cleanKey);
+        if (checked.valid && saveStoredKey(cleanKey)) {
             res = getStatus();
-            res.licensed = true;
-            res.error = "";
         } else {
-            juce::String errMsg = json["error"].toString().trim();
-            if (errMsg.isEmpty() && expectedStore.isNotEmpty() && actualStore != expectedStore) {
-                errMsg = "License key belongs to a different product store.";
-            }
-            if (errMsg.isEmpty()) {
-                errMsg = "Activation failed (HTTP " + juce::String(statusCode) + ").";
-            }
-            res.error = errMsg;
+            res = getStatus();
+            res.error = checked.valid ? "Could not save the license file." : checked.error;
         }
-
-        juce::MessageManager::callAsync([cb, res]() { cb(res); });
-    }).detach();
+    }
+    juce::MessageManager::callAsync([cb = std::move(callback), res]() { cb(res); });
 #endif
 }
 
 void LicenseManager::deactivateAsync(std::function<void(LicenseStatus)> callback) {
-#if JUCE_IOS
-    juce::MessageManager::callAsync([cb = std::move(callback)]() {
-        cb(getStatus());
-    });
-#else
-    const StoredLicense stored = loadStoredLicense();
-    std::thread([stored, cb = std::move(callback)]() {
-        if (stored.licenseKey.isNotEmpty() && stored.instanceId.isNotEmpty()) {
-            const juce::String body = "license_key=" + urlEncodeParam(stored.licenseKey) +
-                                      "&instance_id=" + urlEncodeParam(stored.instanceId);
-            juce::URL endpoint("https://api.lemonsqueezy.com/v1/licenses/deactivate");
-            endpoint = endpoint.withPOSTData(body);
-            const auto opts = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inPostData)
-                .withExtraHeaders("Accept: application/json\r\nContent-Type: application/x-www-form-urlencoded")
-                .withConnectionTimeoutMs(10000);
-            auto stream = endpoint.createInputStream(opts);
-            juce::ignoreUnused(stream);
-        }
-        getLicenseFile().deleteFile();
-        LicenseStatus res = getStatus();
-        juce::MessageManager::callAsync([cb, res]() { cb(res); });
-    }).detach();
+#if !JUCE_IOS
+    getLicenseFile().deleteFile();
 #endif
+    juce::MessageManager::callAsync([cb = std::move(callback)]() { cb(getStatus()); });
 }
 
 } // namespace ff::plugin
