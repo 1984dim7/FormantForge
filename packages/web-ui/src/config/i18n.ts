@@ -20,7 +20,7 @@ export function saveLang(lang: Lang): void {
   }
 }
 
-export type InstrumentCategory = 'all' | 'strings' | 'percussion' | 'winds' | 'exotic';
+export type InstrumentCategory = 'all' | 'everyday' | 'strings' | 'percussion' | 'winds' | 'exotic';
 
 export const DICT = {
   en: {
@@ -50,10 +50,18 @@ export const DICT = {
     wsComingW3: 'Interactive tools coming next.',
     wsCompareStub: 'Sculpt left, listen live, and compare shapes here.',
     catAll: 'All',
+    catEveryday: 'Everyday',
     catStrings: 'Strings',
     catPercussion: 'Percussion',
     catWinds: 'Winds',
     catExotic: 'Exotic',
+    pbSearchPlaceholder: 'Filter objects & instruments...',
+    pbImportMeshBtn: 'Import Custom 3D (.OBJ / .STL)...',
+    pbNoMatch: 'No matching instruments found.',
+    micDockBtn: 'Mics',
+    micDockTip: 'Toggle Virtual Condenser Microphones',
+    dropMeshTitle: 'Drop 3D Mesh (.OBJ / .STL)',
+    dropMeshHint: 'Solve real-time FEM acoustic modes from your 3D geometry',
     selectInstrument: 'Custom Shape (Modified)',
     saveBtn: 'Save',
     abBtn: 'A/B',
@@ -264,10 +272,18 @@ export const DICT = {
     wsComingW3: '次のステップ（W3）で詳細ツールが追加されます。',
     wsCompareStub: '左の道具で形を変えながら自動連打で響きを聴き比べできます（比較の箱は W5 で追加）。',
     catAll: 'すべて',
+    catEveryday: '身近な物体',
     catStrings: '弦楽器・鍵盤',
     catPercussion: '打楽器',
     catWinds: '管楽器',
     catExotic: '特殊素材',
+    pbSearchPlaceholder: '楽器名・物体名で検索...',
+    pbImportMeshBtn: 'カスタム 3D 読込 (.OBJ / .STL)...',
+    pbNoMatch: '該当する楽器・物体がありません。',
+    micDockBtn: 'マイク',
+    micDockTip: '仮想コンデンサーマイクの表示切替',
+    dropMeshTitle: '3D メッシュをドロップ (.OBJ / .STL)',
+    dropMeshHint: '任意の 3D 形状からリアルタイム FEM 固有振動モードを解析します',
     selectInstrument: 'カスタム（形状変更済）',
     saveBtn: '保存',
     abBtn: 'A/B',

@@ -14,6 +14,7 @@ import { hasNativeHostBridge, NativeHostBridge } from './audio/NativeHostBridge'
 import { startWebMidi } from './audio/MidiInput';
 import { PianoKeyboard } from './components/PianoKeyboard';
 import { AbxTestController } from './components/AbxTestModal';
+import { PresetBrowser, PresetCatalogItem } from './components/PresetBrowser';
 import { SpectrumAndModes, SpectrumViewMode } from './components/SpectrumAndModes';
 import { DEFAULT_CHECKOUT_URL, isTrialMode, TRIAL_ALLOWED_SLUGS } from './config/edition';
 import { getInitialLang, HELP_ITEMS, I18nKey, InstrumentCategory, Lang, saveLang, t, TIP_DICT } from './config/i18n';
@@ -51,7 +52,8 @@ const BODY_TYPES = [
 
 const HIDDEN_BODY_TYPES: Record<number, { labelEn: string; labelJa: string }> = {
   0: { labelEn: 'Grand Piano Soundboard (Preset)', labelJa: 'グランドピアノ響板 (プリセット専用)' },
-  9: { labelEn: 'Workshop Custom Outline', labelJa: '工房カスタム輪郭' }
+  9: { labelEn: 'Workshop Custom Outline', labelJa: '工房カスタム輪郭' },
+  10: { labelEn: 'Revolved 3D Object', labelJa: '回転体オブジェクト (3D)' }
 };
 
 const ROOM_TYPES = [
@@ -101,7 +103,10 @@ function classifyInstrument(slug: string, name: string): {
   isExotic: boolean;
 } {
   const s = `${slug} ${name}`.toLowerCase();
-  const isExotic = /(gold|obsidian|diamond|crystal|ice|sapphire|titanium)/.test(s);
+  const isExotic = /(gold|obsidian|diamond|cryo|ice|sapphire|titanium)/.test(s);
+  if (/(wine-glass|gong|tam-tam|skillet|pan|tibetan-singing-bowl|tongue-drum)/.test(s)) {
+    return { category: 'everyday', isExotic };
+  }
   if (/(flute|clarinet|oboe|bore)/.test(s)) return { category: 'winds', isExotic };
   if (/(bell|marimba|bowl|glockenspiel|chime|drum)/.test(s)) return { category: 'percussion', isExotic };
   return { category: 'strings', isExotic };
@@ -312,13 +317,11 @@ async function bootstrap(): Promise<void> {
 
         <div class="ff-topbar-center">
           <div class="ff-cat-strip" id="category-strip" role="tablist" aria-label="Instrument category"></div>
-          <div class="ff-inst-nav">
+          <div class="ff-inst-nav" id="inst-nav">
             <button class="ff-btn ff-step-btn" id="prev-inst-btn" type="button" title="Previous Instrument">‹</button>
-            <label class="ff-library">
-              <select id="library-select" aria-label="Instrument selector" disabled>
-                <option value="">Loading...</option>
-              </select>
-            </label>
+            <select id="library-select" class="ff-library-sr" aria-label="Instrument selector" tabindex="-1" disabled>
+              <option value="">Loading...</option>
+            </select>
             <button class="ff-btn ff-step-btn" id="next-inst-btn" type="button" title="Next Instrument">›</button>
             <button class="ff-btn ff-btn-circle ff-knead-btn" id="knead-btn" type="button" title="Knead in Workshop"></button>
           </div>
@@ -347,7 +350,6 @@ async function bootstrap(): Promise<void> {
 
         <div class="ff-hud-actions">
           <div class="ff-solve-banner" id="solve-banner">Solving FEM...</div>
-          <button class="ff-btn ff-btn-sm" id="xray-btn" type="button" title="X-Ray">X-Ray</button>
           <button class="ff-btn ff-btn-circle" id="showcase-btn" type="button" title="Showcase"></button>
           <button class="ff-btn ff-btn-circle" id="help-btn" type="button" title="Help">?</button>
           <button class="ff-btn ff-btn-circle" id="settings-btn" type="button" title="Settings"></button>
@@ -362,6 +364,7 @@ async function bootstrap(): Promise<void> {
           <span class="ff-vp-sep" aria-hidden="true"></span>
           <div class="ff-vp-group" role="group" aria-label="Field overlay">
             <button class="ff-vp-pill" id="vp-rad-btn" type="button">Rad</button>
+            <button class="ff-vp-pill" id="vp-mic-btn" type="button">Mics</button>
           </div>
           <span class="ff-vp-sep" aria-hidden="true"></span>
           <div class="ff-vp-group" role="group" aria-label="Camera presets">
@@ -369,6 +372,10 @@ async function bootstrap(): Promise<void> {
             <button class="ff-vp-pill" id="vp-cam-top" type="button">Top</button>
             <button class="ff-vp-pill" id="vp-cam-side" type="button">Side</button>
           </div>
+        </div>
+        <div class="ff-drop-overlay" id="vp-drop-overlay" hidden>
+          <div class="ff-drop-title" id="vp-drop-title">Drop 3D Mesh (.OBJ / .STL)</div>
+          <div class="ff-drop-hint" id="vp-drop-hint">Solve real-time FEM acoustic modes from your 3D geometry</div>
         </div>
         <button class="ff-btn ff-btn-sm ff-showcase-exit" id="showcase-exit-btn" type="button" hidden>Exit Showcase (Esc)</button>
       </main>
@@ -476,7 +483,6 @@ async function bootstrap(): Promise<void> {
   const prevInstBtn = document.getElementById('prev-inst-btn')!;
   const nextInstBtn = document.getElementById('next-inst-btn')!;
   const auditionBtn = document.getElementById('audition-btn')!;
-  const xrayBtn = document.getElementById('xray-btn')!;
   const showcaseBtn = document.getElementById('showcase-btn')!;
   const showcaseExitBtn = document.getElementById('showcase-exit-btn')!;
   const specTabModes = document.getElementById('spec-tab-modes')!;
@@ -486,6 +492,7 @@ async function bootstrap(): Promise<void> {
   const helpBtn = document.getElementById('help-btn')!;
   const settingsBtn = document.getElementById('settings-btn')!;
   const categoryStrip = document.getElementById('category-strip')!;
+  const instNavEl = document.getElementById('inst-nav')!;
   const librarySel = document.getElementById('library-select') as HTMLSelectElement;
 
   const modalBackdrop = document.getElementById('modal-backdrop')!;
@@ -519,28 +526,21 @@ async function bootstrap(): Promise<void> {
     xray: document.getElementById('vp-vis-xray') as HTMLButtonElement
   };
   const vpRadBtn = document.getElementById('vp-rad-btn') as HTMLButtonElement;
+  const vpMicBtn = document.getElementById('vp-mic-btn') as HTMLButtonElement;
   const vpCamBtns: Record<CameraPreset, HTMLButtonElement> = {
     iso: document.getElementById('vp-cam-iso') as HTMLButtonElement,
     top: document.getElementById('vp-cam-top') as HTMLButtonElement,
     side: document.getElementById('vp-cam-side') as HTMLButtonElement
   };
 
-  let currentVisMode: BodyVisMode = 'material';
-  let lastNonXrayVis: BodyVisMode = 'material';
   const applyVisMode = (mode: BodyVisMode) => {
-    currentVisMode = mode;
-    if (mode !== 'xray') lastNonXrayVis = mode;
     viewport.setVisMode(mode);
-    xrayBtn.classList.toggle('active', mode === 'xray');
     (Object.keys(vpVisBtns) as BodyVisMode[]).forEach((k) => {
       vpVisBtns[k].classList.toggle('active', k === mode);
     });
   };
   (Object.keys(vpVisBtns) as BodyVisMode[]).forEach((mode) => {
     vpVisBtns[mode].addEventListener('click', () => applyVisMode(mode));
-  });
-  xrayBtn.addEventListener('click', () => {
-    applyVisMode(currentVisMode === 'xray' ? lastNonXrayVis : 'xray');
   });
 
   let radLobeOn = false;
@@ -549,6 +549,19 @@ async function bootstrap(): Promise<void> {
     vpRadBtn.classList.toggle('active', radLobeOn);
     viewport.setShowRadiation(radLobeOn);
   });
+
+  const syncMicVisibility = (visible: boolean) => {
+    showVirtualMics = visible;
+    viewport.setShowMics(visible);
+    vpMicBtn.classList.toggle('active', visible);
+    try {
+      localStorage.setItem('ff-show-mics', visible ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  };
+  syncMicVisibility(showVirtualMics);
+  vpMicBtn.addEventListener('click', () => syncMicVisibility(!showVirtualMics));
 
   (Object.keys(vpCamBtns) as CameraPreset[]).forEach((preset) => {
     vpCamBtns[preset].addEventListener('click', () => {
@@ -1063,6 +1076,8 @@ async function bootstrap(): Promise<void> {
 
   const bodySel = makeSelect(t('lblGeometry', lang), BODY_TYPES, activeSpec.bodyType, (v) => {
     customMeshCache = null;
+    if (v !== 10) delete activeSpec.lathe;
+    if (v !== 9) delete activeSpec.outline;
     activeSpec.bodyType = v;
     if (v === 0 && (activeSpec.lengthM < 0.80 || activeSpec.cavityEnabled)) {
       activeSpec.lengthM = 1.24;
@@ -2118,15 +2133,33 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Category strip + Unified Instrument Selector
+  // Category strip + Visual Preset Browser + Unified Instrument Selector
   const catDefs: Array<{ id: InstrumentCategory; key: I18nKey }> = [
     { id: 'all', key: 'catAll' },
+    { id: 'everyday', key: 'catEveryday' },
     { id: 'strings', key: 'catStrings' },
     { id: 'percussion', key: 'catPercussion' },
     { id: 'winds', key: 'catWinds' },
     { id: 'exotic', key: 'catExotic' }
   ];
   const catBtns = new Map<InstrumentCategory, HTMLButtonElement>();
+
+  const setActiveCategory = (cat: InstrumentCategory) => {
+    activeCategory = cat;
+    catBtns.forEach((b, id) => b.classList.toggle('active', id === cat));
+    renderInstrumentOptions();
+  };
+
+  const presetBrowser = new PresetBrowser(instNavEl, document.body, {
+    onSelect: (key) => {
+      librarySel.value = key;
+      librarySel.dispatchEvent(new Event('change'));
+    },
+    onCategoryChange: (cat) => setActiveCategory(cat),
+    onImportMesh: () => (isTrialLocked() ? openTrialModal() : meshInput.click())
+  });
+  const pbTriggerEl = document.getElementById('preset-trigger-btn');
+  if (pbTriggerEl) instNavEl.insertBefore(pbTriggerEl, nextInstBtn);
 
   const renderInstrumentOptions = () => {
     librarySel.innerHTML = '';
@@ -2153,6 +2186,7 @@ async function bootstrap(): Promise<void> {
       }
     }
     librarySel.disabled = false;
+    presetBrowser.setCatalog(unifiedCatalog as PresetCatalogItem[], selectedInstrumentKey, activeCategory);
   };
 
   for (const c of catDefs) {
@@ -2160,11 +2194,7 @@ async function bootstrap(): Promise<void> {
     btn.type = 'button';
     btn.className = `ff-cat-btn${c.id === activeCategory ? ' active' : ''}`;
     btn.textContent = t(c.key, lang);
-    btn.addEventListener('click', () => {
-      activeCategory = c.id;
-      catBtns.forEach((b, id) => b.classList.toggle('active', id === c.id));
-      renderInstrumentOptions();
-    });
+    btn.addEventListener('click', () => setActiveCategory(c.id));
     catBtns.set(c.id, btn);
     categoryStrip.appendChild(btn);
   }
@@ -2191,6 +2221,7 @@ async function bootstrap(): Promise<void> {
     if (Array.from(librarySel.options).some((o) => o.value === p.slug)) {
       librarySel.value = p.slug;
     }
+    presetBrowser.setActiveKey(p.slug);
     if (workspaceMode === 'workshop') {
       if ([0, 3, 7, 8, 9].includes(activeSpec.bodyType)) {
         activeSpec = buildConversionSpecFromBundle(bundle, activeSpec);
@@ -2215,11 +2246,16 @@ async function bootstrap(): Promise<void> {
     fallbackName: string
   ) => {
     customMeshCache = null;
-    if (parsed.spec) activeSpec = { ...activeSpec, ...parsed.spec };
+    if (parsed.spec) {
+      activeSpec = { ...activeSpec, ...parsed.spec };
+      if (!parsed.spec.lathe) delete activeSpec.lathe;
+      if (!parsed.spec.outline) delete activeSpec.outline;
+    }
     if (parsed.synth) activeSynth = { ...activeSynth, ...parsed.synth };
     syncAllControls();
     syncPresetDefaults();
     bridge.applyAllParams(activeSynth);
+    presetBrowser.setActiveKey(selectedInstrumentKey);
     triggerFemSolve(parsed.name || fallbackName);
   };
 
@@ -2481,15 +2517,55 @@ async function bootstrap(): Promise<void> {
     ffinstInput.value = '';
   });
 
+  const loadCustomMeshFile = async (file: File) => {
+    if (isTrialLocked()) {
+      openTrialModal();
+      return;
+    }
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.obj') && !lower.endsWith('.stl')) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    customMeshCache = { bytes, filename: file.name };
+    selectedInstrumentKey = '';
+    presetBrowser.setActiveKey('');
+    triggerFemSolve(file.name);
+    closeModal();
+  };
+
   const meshInput = document.getElementById('mesh-file-input') as HTMLInputElement;
   meshInput.addEventListener('change', async () => {
     const file = meshInput.files?.[0];
     if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    customMeshCache = { bytes, filename: file.name };
-    triggerFemSolve(file.name);
-    closeModal();
+    await loadCustomMeshFile(file);
     meshInput.value = '';
+  });
+
+  const vpDropOverlay = document.getElementById('vp-drop-overlay')!;
+  const vpDropTitle = document.getElementById('vp-drop-title')!;
+  const vpDropHint = document.getElementById('vp-drop-hint')!;
+  let dragDepth = 0;
+  viewportEl.addEventListener('dragenter', (ev) => {
+    if (ev.dataTransfer?.types.includes('Files')) {
+      ev.preventDefault();
+      dragDepth++;
+      vpDropOverlay.hidden = false;
+    }
+  });
+  viewportEl.addEventListener('dragover', (ev) => {
+    if (ev.dataTransfer?.types.includes('Files')) {
+      ev.preventDefault();
+    }
+  });
+  viewportEl.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) vpDropOverlay.hidden = true;
+  });
+  viewportEl.addEventListener('drop', async (ev) => {
+    ev.preventDefault();
+    dragDepth = 0;
+    vpDropOverlay.hidden = true;
+    const file = ev.dataTransfer?.files?.[0];
+    if (file) await loadCustomMeshFile(file);
   });
 
   const copyText = async (text: string): Promise<boolean> => {
@@ -2669,8 +2745,7 @@ async function bootstrap(): Promise<void> {
     trialBadgeBtn.textContent = t('trialBadge', lang);
     prevInstBtn.title = t('prevInst', lang);
     nextInstBtn.title = t('nextInst', lang);
-    xrayBtn.textContent = t('xrayBtn', lang);
-    xrayBtn.title = t('xrayTooltip', lang);
+    presetBrowser.setLanguage(lang);
     vpVisBtns.material.textContent = t('visModePbr', lang);
     vpVisBtns.material.title = t('visModePbrTip', lang);
     vpVisBtns.heatmap.textContent = t('visModePhase', lang);
@@ -2681,6 +2756,10 @@ async function bootstrap(): Promise<void> {
     vpVisBtns.xray.title = t('visModeWireTip', lang);
     vpRadBtn.textContent = t('radLobeBtn', lang);
     vpRadBtn.title = t('radLobeTip', lang);
+    vpMicBtn.textContent = t('micDockBtn', lang);
+    vpMicBtn.title = t('micDockTip', lang);
+    vpDropTitle.textContent = t('dropMeshTitle', lang);
+    vpDropHint.textContent = t('dropMeshHint', lang);
     vpCamBtns.iso.textContent = t('camIsoBtn', lang);
     vpCamBtns.iso.title = t('camIsoTip', lang);
     vpCamBtns.top.textContent = t('camTopBtn', lang);
@@ -2854,9 +2933,7 @@ async function bootstrap(): Promise<void> {
       try { localStorage.setItem('ff-show-telemetry', b ? '1' : '0'); } catch { /* ignore */ }
     });
     const micToggle = makeToggle(t('lblShowMics', lang), showVirtualMics, (b) => {
-      showVirtualMics = b;
-      viewport.setShowMics(b);
-      try { localStorage.setItem('ff-show-mics', b ? '1' : '0'); } catch { /* ignore */ }
+      syncMicVisibility(b);
     });
     modalBody.append(teleToggle.el, micToggle.el);
 

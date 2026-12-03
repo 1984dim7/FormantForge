@@ -593,13 +593,13 @@ export class AcousticViewport3D {
       new THREE.MeshStandardMaterial({ color: 0x9aaec4, roughness: 0.28, metalness: 0.8 })
     );
     malletCollar.rotation.z = Math.PI / 2;
-    malletCollar.position.set(0.014, 0.002, 0);
+    malletCollar.position.set(0.016, 0, 0);
     const malletShaft = new THREE.Mesh(
       new THREE.CylinderGeometry(0.0030, 0.0044, 0.20, 12),
       new THREE.MeshStandardMaterial({ color: 0x3b281c, roughness: 0.58 })
     );
     malletShaft.rotation.z = Math.PI / 2;
-    malletShaft.position.set(0.11, 0.008, 0);
+    malletShaft.position.set(0.116, 0, 0);
     malletShaft.castShadow = true;
     this.hammerPivot.add(malletHead, malletCollar, malletShaft);
     this.exciterGroup.add(this.hammerPivot);

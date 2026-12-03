@@ -591,6 +591,210 @@ void buildRevolvedBell(const InstrumentSpec& spec, MeshData& mesh) {
         }
     }
     applyBoundaryCondition(mesh, spec.boundary);
+
+    // For tall cathedral bells (not flat bowls/drums), add a pinned rounded crown dome + apex
+    if (spec.latheRadii.empty() && H >= R * 1.45) {
+        const double rCrown = R * 0.34;
+        const double yCrown = 0.5 * H;
+        const double yApex = yCrown + 0.055 * H;
+        std::vector<int> outerRing(nTheta), midRing(nTheta);
+        int apexIdx = static_cast<int>(mesh.vertices.size());
+        mesh.vertices.push_back({0.0, yApex, 0.0});
+        mesh.uvCoords.push_back({0.5f, 1.0f});
+        mesh.pinnedVertices.push_back(1);
+
+        for (int it = 0; it < nTheta; ++it) {
+            double theta = kTwoPi * static_cast<double>(it) / nTheta;
+            double ct = std::cos(theta);
+            double st = std::sin(theta);
+            outerRing[static_cast<size_t>(it)] = vid(it, nProfile, 1);
+
+            int mIdx = static_cast<int>(mesh.vertices.size());
+            double rMid = rCrown * 0.54;
+            double yMid = yCrown + 0.036 * H;
+            mesh.vertices.push_back({rMid * ct, yMid, rMid * st});
+            mesh.uvCoords.push_back({static_cast<float>(it) / static_cast<float>(nTheta), 1.0f});
+            mesh.pinnedVertices.push_back(1);
+            midRing[static_cast<size_t>(it)] = mIdx;
+        }
+
+        auto addCapTri = [&](int a, int b, int c) {
+            Vec3 n = (mesh.vertices[b] - mesh.vertices[a]).cross(mesh.vertices[c] - mesh.vertices[a]);
+            double area = 0.5 * n.norm();
+            if (area <= 1e-12) return;
+            if (n.y < 0.0) {
+                std::swap(b, c);
+                n = n * -1.0;
+            }
+            SurfaceTriangle tri;
+            tri.v[0] = a;
+            tri.v[1] = b;
+            tri.v[2] = c;
+            tri.normal = n * (0.5 / area);
+            tri.area = area;
+            mesh.surfaceTriangles.push_back(tri);
+        };
+
+        for (int it = 0; it < nTheta; ++it) {
+            int nextIt = (it + 1) % nTheta;
+            int o0 = outerRing[static_cast<size_t>(it)];
+            int o1 = outerRing[static_cast<size_t>(nextIt)];
+            int m0 = midRing[static_cast<size_t>(it)];
+            int m1 = midRing[static_cast<size_t>(nextIt)];
+            addCapTri(o0, o1, m1);
+            addCapTri(o0, m1, m0);
+            addCapTri(m0, m1, apexIdx);
+        }
+        mesh.recomputeNormalsAndBounds();
+    }
+}
+
+void buildLatheBody(const InstrumentSpec& spec, MeshData& mesh) {
+    mesh.topology = MeshTopologyKind::SolidTet;
+    const double H = std::max(spec.lengthM, 0.04);
+    const double R = std::max(spec.widthM * 0.5, 0.035);
+    const double wall = std::clamp(spec.thicknessM, 0.0020, R * 0.35);
+    const int nTheta = std::clamp(2 * spec.meshDensity + 6, 24, 36);
+    const int nProfile = 14;
+
+    static const double kDefaultBowl[15] = {
+        0.42, 0.54, 0.65, 0.74, 0.82, 0.88, 0.93, 0.96, 0.98, 1.0, 1.0, 0.99, 0.98, 0.97, 0.96
+    };
+    auto sampleProfile = [&](double s) -> double {
+        double clampedS = std::clamp(s, 0.0, 1.0);
+        if (spec.latheRadii.empty()) {
+            double idxF = clampedS * 14.0;
+            int i0 = std::min(13, static_cast<int>(std::floor(idxF)));
+            double frac = idxF - i0;
+            return kDefaultBowl[i0] * (1.0 - frac) + kDefaultBowl[i0 + 1] * frac;
+        }
+        if (spec.latheRadii.size() == 1) return std::clamp(spec.latheRadii[0], 0.05, 1.0);
+        double idxF = clampedS * static_cast<double>(spec.latheRadii.size() - 1);
+        size_t i0 = std::min(spec.latheRadii.size() - 2, static_cast<size_t>(std::floor(idxF)));
+        double frac = idxF - static_cast<double>(i0);
+        return std::clamp(spec.latheRadii[i0] * (1.0 - frac) + spec.latheRadii[i0 + 1] * frac, 0.05, 1.0);
+    };
+
+    const double rStart = sampleProfile(0.0);
+    const double rEnd = sampleProfile(1.0);
+    const bool closeBottom = (spec.latheOpenAngleRad <= 0.01) && (rEnd >= 0.40) && (rStart >= 0.25);
+    const bool closeTopApex = (spec.latheOpenAngleRad <= 0.01) && (rEnd < 0.25);
+
+    auto vid = [&](int it, int ip, int ir) {
+        int tw = ((it % nTheta) + nTheta) % nTheta;
+        return (tw * (nProfile + 1) + ip) * 2 + ir;
+    };
+
+    mesh.vertices.resize(static_cast<size_t>(nTheta) * (nProfile + 1) * 2);
+    for (int it = 0; it < nTheta; ++it) {
+        double theta = kTwoPi * static_cast<double>(it) / nTheta;
+        double ct = std::cos(theta);
+        double st = std::sin(theta);
+        for (int ip = 0; ip <= nProfile; ++ip) {
+            double s = static_cast<double>(ip) / nProfile;
+            double rOuter = std::max(0.0055, R * sampleProfile(s));
+            double rInner = std::max(0.0022, rOuter - wall);
+            double y = (s - 0.5) * H;
+            mesh.vertices[vid(it, ip, 0)] = {rInner * ct, y, rInner * st};
+            mesh.vertices[vid(it, ip, 1)] = {rOuter * ct, y, rOuter * st};
+        }
+    }
+
+    for (int it = 0; it < nTheta; ++it) {
+        for (int ip = 0; ip < nProfile; ++ip) {
+            std::array<int, 8> c = {
+                vid(it, ip, 0),     vid(it + 1, ip, 0),
+                vid(it, ip + 1, 0), vid(it + 1, ip + 1, 0),
+                vid(it, ip, 1),     vid(it + 1, ip, 1),
+                vid(it, ip + 1, 1), vid(it + 1, ip + 1, 1)
+            };
+            addHexAs6Tets(mesh, c);
+        }
+    }
+
+    if (closeBottom) {
+        const double y0 = -0.5 * H;
+        const double y1 = (1.0 / nProfile - 0.5) * H;
+        const double rBaseInner = std::max(0.0022, std::max(0.0055, R * sampleProfile(0.0)) - wall);
+        const double rTopInner = std::max(0.0022, std::max(0.0055, R * sampleProfile(1.0 / nProfile)) - wall);
+        if (rBaseInner > 0.008 && rTopInner > 0.008) {
+            const int baseOff = static_cast<int>(mesh.vertices.size());
+            auto fvid = [&](int it, int ip, int rRing) {
+                int tw = ((it % nTheta) + nTheta) % nTheta;
+                return baseOff + (tw * 2 + ip) * 2 + rRing;
+            };
+            mesh.vertices.resize(static_cast<size_t>(baseOff + nTheta * 4));
+            for (int it = 0; it < nTheta; ++it) {
+                double theta = kTwoPi * static_cast<double>(it) / nTheta;
+                double ct = std::cos(theta);
+                double st = std::sin(theta);
+                double rMid0 = rBaseInner * 0.52;
+                double rMid1 = rTopInner * 0.52;
+                mesh.vertices[fvid(it, 0, 0)] = {0.0025 * ct, y0, 0.0025 * st};
+                mesh.vertices[fvid(it, 1, 0)] = {0.0025 * ct, y1, 0.0025 * st};
+                mesh.vertices[fvid(it, 0, 1)] = {rMid0 * ct, y0, rMid0 * st};
+                mesh.vertices[fvid(it, 1, 1)] = {rMid1 * ct, y1, rMid1 * st};
+            }
+            for (int it = 0; it < nTheta; ++it) {
+                std::array<int, 8> c1 = {
+                    fvid(it, 0, 0), fvid(it + 1, 0, 0),
+                    fvid(it, 1, 0), fvid(it + 1, 1, 0),
+                    fvid(it, 0, 1), fvid(it + 1, 0, 1),
+                    fvid(it, 1, 1), fvid(it + 1, 1, 1)
+                };
+                addHexAs6Tets(mesh, c1);
+                std::array<int, 8> c2 = {
+                    fvid(it, 0, 1), fvid(it + 1, 0, 1),
+                    fvid(it, 1, 1), fvid(it + 1, 1, 1),
+                    vid(it, 0, 0),  vid(it + 1, 0, 0),
+                    vid(it, 1, 0),  vid(it + 1, 1, 0)
+                };
+                addHexAs6Tets(mesh, c2);
+            }
+        }
+    }
+
+    extractBoundaryFacesFromTets(mesh);
+    mesh.recomputeNormalsAndBounds();
+    mesh.uvCoords.resize(mesh.vertices.size());
+    const double minY = mesh.bbox.min.y;
+    const double spanY = std::max(mesh.bbox.max.y - minY, 1e-6);
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        double th = std::atan2(mesh.vertices[i].z, mesh.vertices[i].x);
+        if (th < 0.0) th += kTwoPi;
+        mesh.uvCoords[i] = {
+            static_cast<float>(th / kTwoPi),
+            static_cast<float>(std::clamp((mesh.vertices[i].y - minY) / spanY, 0.0, 1.0))
+        };
+    }
+    applyBoundaryCondition(mesh, spec.boundary);
+
+    if (closeTopApex) {
+        const double yApex = 0.5 * H + 0.04 * H;
+        int apexIdx = static_cast<int>(mesh.vertices.size());
+        mesh.vertices.push_back({0.0, yApex, 0.0});
+        mesh.uvCoords.push_back({0.5f, 1.0f});
+        mesh.pinnedVertices.push_back(1);
+        for (int it = 0; it < nTheta; ++it) {
+            int o0 = vid(it, nProfile, 1);
+            int o1 = vid(it + 1, nProfile, 1);
+            Vec3 n = (mesh.vertices[o1] - mesh.vertices[o0]).cross(mesh.vertices[apexIdx] - mesh.vertices[o0]);
+            double area = 0.5 * n.norm();
+            if (area > 1e-12) {
+                int a = o0, b = o1, c = apexIdx;
+                if (n.y < 0.0) {
+                    std::swap(b, c);
+                    n = n * -1.0;
+                }
+                SurfaceTriangle tri;
+                tri.v[0] = a; tri.v[1] = b; tri.v[2] = c;
+                tri.normal = n * (0.5 / area);
+                tri.area = area;
+                mesh.surfaceTriangles.push_back(tri);
+            }
+        }
+        mesh.recomputeNormalsAndBounds();
+    }
 }
 
 void buildArchMarimbaBar(const InstrumentSpec& spec, MeshData& mesh) {
@@ -1872,8 +2076,14 @@ MeshData buildParametricInstrumentMesh(const InstrumentSpec& spec) {
             buildGrandOrPlateShell(spec, mesh, false);
             break;
         case BodyGeneratorType::RevolvedBell:
+            if (!spec.latheRadii.empty()) {
+                buildLatheBody(spec, mesh);
+            } else {
+                buildRevolvedBell(spec, mesh);
+            }
+            break;
         case BodyGeneratorType::LatheBody:
-            buildRevolvedBell(spec, mesh);
+            buildLatheBody(spec, mesh);
             break;
         case BodyGeneratorType::ArchMarimbaBar:
             buildArchMarimbaBar(spec, mesh);

@@ -7,6 +7,11 @@
       "name": "24K Pure Gold Glockenspiel"
     },
     {
+      "file": "cast_iron_skillet.ffinst.json",
+      "slug": "cast-iron-skillet",
+      "name": "Cast-Iron Skillet"
+    },
+    {
       "file": "cello_spruce_bassbar.ffinst.json",
       "slug": "spruce-cello",
       "name": "Spruce Cello (Bass Bar + f-hole Helmholtz)"
@@ -25,6 +30,11 @@
       "file": "cryo_ice_harp_soundboard.ffinst.json",
       "slug": "cryo-ice-harp",
       "name": "Liquid-Nitrogen (77 K) Ice Harp Soundboard"
+    },
+    {
+      "file": "crystal_wine_glass.ffinst.json",
+      "slug": "crystal-wine-glass",
+      "name": "Crystal Wine Glass"
     },
     {
       "file": "diamond_cathedral_chime.ffinst.json",
@@ -62,6 +72,11 @@
       "name": "Volcanic Obsidian Concert Violin"
     },
     {
+      "file": "orchestral_bronze_gong.ffinst.json",
+      "slug": "orchestral-bronze-gong",
+      "name": "Orchestral Bronze Gong (Tam-Tam)"
+    },
+    {
       "file": "rosewood_concert_marimba.ffinst.json",
       "slug": "rosewood-concert-marimba",
       "name": "Rosewood Concert Marimba Bar + Resonator"
@@ -75,6 +90,11 @@
       "file": "sterling_silver_concert_flute.ffinst.json",
       "slug": "sterling-silver-flute",
       "name": "92.5% Sterling Silver Concert Flute"
+    },
+    {
+      "file": "tibetan_singing_bowl.ffinst.json",
+      "slug": "tibetan-singing-bowl",
+      "name": "Tibetan Hammered Singing Bowl"
     },
     {
       "file": "titanium_tongue_drum.ffinst.json",
