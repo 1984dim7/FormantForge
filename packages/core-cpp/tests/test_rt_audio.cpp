@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <vector>
 
 using namespace ff;
@@ -566,7 +567,9 @@ int main() {
     MeshData meshB = buildParametricInstrumentMesh(bell.spec);
     ModalSnapshot snapB = SparseFemSolver::solve(meshB, bell.spec);
 
-    dsp::AudioEngine engine;
+    auto engineOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+
+    dsp::AudioEngine& engine = *engineOwner;
     engine.prepare(48000.0);
     engine.loadModalSnapshot(meshA, snapA, piano.spec);
     engine.setSynthParams(piano.synth);
@@ -664,7 +667,8 @@ int main() {
 
     // ---- FF-03: passive bridge junction & sympathetic string resonance ----
     {
-        dsp::AudioEngine eng;
+        auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+        dsp::AudioEngine& eng = *engOwner;
         eng.prepare(48000.0);
         eng.loadModalSnapshot(meshA, snapA, piano.spec);
         SynthParams sp = piano.synth;
@@ -725,7 +729,8 @@ int main() {
 
     // ---- FF-03: worst-case stress: 12 voices, max velocity, sustain on, stringMix = 1 ----
     {
-        dsp::AudioEngine eng;
+        auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+        dsp::AudioEngine& eng = *engOwner;
         eng.prepare(48000.0);
         eng.loadModalSnapshot(meshA, snapA, piano.spec);
         SynthParams sp = piano.synth;
@@ -790,7 +795,8 @@ int main() {
         const ExcitationType excs[] = {ExcitationType::Hammer, ExcitationType::Pluck};
         for (ExcitationType ex : excs) {
             for (float rate : rates) {
-                dsp::AudioEngine eng;
+                auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+                dsp::AudioEngine& eng = *engOwner;
                 eng.prepare(48000.0);
                 eng.loadModalSnapshot(meshA, snapA, piano.spec);
                 SynthParams sp = piano.synth;
@@ -831,7 +837,8 @@ int main() {
         const ExcitationType mpeExc[] = {ExcitationType::Bow, ExcitationType::AirJet,
                                          ExcitationType::SingleReed, ExcitationType::Hammer};
         for (ExcitationType ex : mpeExc) {
-            dsp::AudioEngine eng;
+            auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+            dsp::AudioEngine& eng = *engOwner;
             eng.prepare(48000.0);
             eng.loadModalSnapshot(meshA, snapA, piano.spec);
             SynthParams sp = piano.synth;
@@ -880,7 +887,8 @@ int main() {
 
     // ---- Worst-case shimmer + low-damping Hammer energy-decay regression ----
     {
-        dsp::AudioEngine eng;
+        auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+        dsp::AudioEngine& eng = *engOwner;
         eng.prepare(48000.0);
         eng.loadModalSnapshot(meshB, snapB, bell.spec);
         SynthParams sp = bell.synth;
@@ -929,7 +937,8 @@ int main() {
 
     // AcousticSpace passivity & zero-alloc verification (Recital Studio, Stone Cathedral, Booth, Tiled Room, Warehouse)
     for (int roomMode : {2, 4, 5, 6, 7}) {
-        dsp::AudioEngine eng;
+        auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+        dsp::AudioEngine& eng = *engOwner;
         eng.prepare(48000.0);
         eng.loadModalSnapshot(meshB, snapB, bell.spec);
         SynthParams rp = bell.synth;
@@ -980,7 +989,9 @@ int main() {
         MeshData meshG = buildParametricInstrumentMesh(guitar.spec);
         ModalSnapshot snapG = SparseFemSolver::solve(meshG, guitar.spec);
 
-        dsp::AudioEngine eng;
+        auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+
+        dsp::AudioEngine& eng = *engOwner;
         eng.prepare(48000.0);
         eng.loadModalSnapshot(meshG, snapG, guitar.spec);
         eng.setSynthParams(guitar.synth);
@@ -1064,7 +1075,8 @@ int main() {
 
     // Phase 2: Concert Grand Piano Double-Decay & Velocity-Brightness Benchmark
     {
-        dsp::AudioEngine eng;
+        auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+        dsp::AudioEngine& eng = *engOwner;
         eng.prepare(48000.0);
         eng.loadModalSnapshot(meshA, snapA, piano.spec);
         eng.setSynthParams(piano.synth);
@@ -1838,7 +1850,8 @@ int main() {
         constexpr int kBlk = 256;
 
         for (int note : notes) {
-            dsp::AudioEngine eng;
+            auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+            dsp::AudioEngine& eng = *engOwner;
             eng.prepare(kSr);
             eng.loadModalSnapshot(meshCello, snapCello, celloSpec);
             eng.setSynthParams(bowP);

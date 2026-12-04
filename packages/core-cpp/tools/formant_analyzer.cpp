@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <vector>
+#include <memory>
 
 using namespace ff;
 
@@ -88,7 +89,8 @@ static void analyzePreset(const FactoryPreset& preset, const std::string& outDir
     MeshData mesh = buildParametricInstrumentMesh(preset.spec);
     ModalSnapshot snap = SparseFemSolver::solve(mesh, preset.spec);
 
-    dsp::AudioEngine engine;
+    auto engineOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+    dsp::AudioEngine& engine = *engineOwner;
     engine.prepare(kSampleRate);
     engine.loadModalSnapshot(mesh, snap, preset.spec);
     engine.setSynthParams(preset.synth);
