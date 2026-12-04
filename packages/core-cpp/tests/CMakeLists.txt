@@ -26,6 +26,11 @@ endif()
 
 add_executable(test_rt_audio test_rt_audio.cpp)
 target_link_libraries(test_rt_audio PRIVATE formant_core)
+# Windows gives the main thread 1 MB of stack (macOS 8 MB): fail the build here on any frame over 256 KB,
+# e.g. a ~1.15 MB AudioEngine local, instead of a segfault that only Windows CI sees.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(test_rt_audio PRIVATE -Wframe-larger-than=262144 -Werror=frame-larger-than)
+endif()
 add_test(NAME rt_audio COMMAND test_rt_audio)
 
 add_executable(test_modal_bank test_modal_bank.cpp)

@@ -2000,7 +2000,8 @@ int main() {
         FactoryPreset bowl = getFactoryPresetByIndex(3);
         MeshData meshBowl = buildParametricInstrumentMesh(bowl.spec);
         ModalSnapshot snapBowl = SparseFemSolver::solve(meshBowl, bowl.spec);
-        dsp::AudioEngine bowlEng;
+        auto bowlEngOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+        dsp::AudioEngine& bowlEng = *bowlEngOwner;
         bowlEng.prepare(kSr);
         bowlEng.loadModalSnapshot(meshBowl, snapBowl, bowl.spec);
         bowlEng.setSynthParams(bowl.synth);
@@ -2030,7 +2031,8 @@ int main() {
         FF_CHECK(bowlPeak > 0.004f && bowlPeak < 0.99f);
 
         // Adaptive multi-cycle scope check: a low 65 Hz (MIDI 36) bowed cello note should show >= 4 zero crossings
-        dsp::AudioEngine scopeEng;
+        auto scopeEngOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
+        dsp::AudioEngine& scopeEng = *scopeEngOwner;
         scopeEng.prepare(kSr);
         scopeEng.loadModalSnapshot(meshCello, snapCello, celloSpec);
         scopeEng.setSynthParams(bowP);
