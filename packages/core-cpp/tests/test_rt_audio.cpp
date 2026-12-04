@@ -10,6 +10,22 @@
 #include <memory>
 #include <vector>
 
+#ifdef _WIN32
+// CI diagnostics only: print the SEH code (0xC00000FD stack overflow, 0xC0000005 access violation)
+// and where it happened before the process dies, since a crash loses buffered stdout.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <cstdio>
+static LONG WINAPI rtTestCrashFilter(EXCEPTION_POINTERS* info) {
+    std::fprintf(stderr, "[rt_audio] unhandled exception 0x%08lX at %p\n",
+                 static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
+                 info->ExceptionRecord->ExceptionAddress);
+    std::fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
 using namespace ff;
 
 #define FF_CHECK(cond)                                                                   \
@@ -558,14 +574,23 @@ static int testPhysicalRadiationStage4() {
 }
 
 int main() {
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(rtTestCrashFilter);
+#endif
+    std::cout << std::unitbuf; // progress lines survive a crash
+    auto stage = [](const char* what) { std::cout << "[rt_audio] " << what << std::endl; };
+
     FactoryPreset piano = getFactoryPresetByIndex(0);
     FactoryPreset bell = getFactoryPresetByIndex(1);
 
+    stage("solve piano");
     MeshData meshA = buildParametricInstrumentMesh(piano.spec);
     ModalSnapshot snapA = SparseFemSolver::solve(meshA, piano.spec);
 
+    stage("solve bell");
     MeshData meshB = buildParametricInstrumentMesh(bell.spec);
     ModalSnapshot snapB = SparseFemSolver::solve(meshB, bell.spec);
+    stage("engine prepare + load");
 
     auto engineOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
 
@@ -585,6 +610,7 @@ int main() {
     engine.strikeVertex(12, 0.95f, 67);
 
     float maxAbs = 0.0f;
+    stage("render under alloc guard");
     {
         ff::test::ScopedRtGuard guard;
         for (int b = 0; b < 400; ++b) {
@@ -666,6 +692,7 @@ int main() {
     assert(windPeak > 0.01f && windPeak < 1.5f);
 
     // ---- FF-03: passive bridge junction & sympathetic string resonance ----
+    stage("FF-03: passive bridge junction & sympathetic string resonanc");
     {
         auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
         dsp::AudioEngine& eng = *engOwner;
@@ -728,6 +755,7 @@ int main() {
     }
 
     // ---- FF-03: worst-case stress: 12 voices, max velocity, sustain on, stringMix = 1 ----
+    stage("FF-03: worst-case stress: 12 voices, max velocity, sustain o");
     {
         auto engOwner = std::make_unique<dsp::AudioEngine>(); // ~1.15 MB: too big for Windows' 1 MB stack
         dsp::AudioEngine& eng = *engOwner;
@@ -753,6 +781,7 @@ int main() {
     }
 
     // ---- FF-07: multi-bounce mallet & tremolo roll ----
+    stage("FF-07: multi-bounce mallet & tremolo roll");
     {
         // (a) Bounce mode: the exciter delivers 2..5 impacts, each softer than the last.
         {
@@ -1405,8 +1434,11 @@ int main() {
         FF_CHECK(wetTailSq > 1e-4);
     }
 
+    stage("testPhysicsModeInvariants");
     FF_CHECK(testPhysicsModeInvariants() == 0);
+    stage("testPhysicalHertzHammer");
     FF_CHECK(testPhysicalHertzHammer() == 0);
+    stage("testPhysicalRadiationStage4");
     FF_CHECK(testPhysicalRadiationStage4() == 0);
 
     // ---- Regression 1: Concert Pitch Tracking (fundamental f0 = 440 Hz on Marimba A4) ----
