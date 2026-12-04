@@ -1274,3 +1274,4 @@ iscc /DMyAppVersion=2.1.0 tools\release\build_windows_installer.iss
 
 未検証（Windows 実機または CI でしか確認できないもの）:
 MSVC での core-cpp / JUCE / プラグインのコンパイルとリンク（`/MT` と `WebView2LoaderStatic.lib` の CRT 整合を含む）、CNG による署名検証の実動作、WebView2 での UI 表示、VST3 のホスト読み込み、Inno Setup のコンパイルとインストール／アンインストール、署名なし exe に対する SmartScreen の挙動。Windows の Authenticode コード署名は未対応。
+- 2026-12-04 CI 初回: `windows-latest` ランナーは Visual Studio 2026（18）になっていて、`plugin-windows` プリセットの `"generator": "Visual Studio 17 2022"` で configure が止まった。generator の指定を外し、インストール済みの最新の Visual Studio を CMake に選ばせる（2022 だけの PC でもそのまま動く）。

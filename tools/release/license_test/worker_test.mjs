@@ -21,5 +21,12 @@ let fail = 0;
 for (const [q, want] of cases) { const [s, b] = await call(q); const ok = s === want; fail |= !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${q || '(none)'} -> ${s} ${b.error || b.key.slice(0, 24) + '… ' + b.email}`); }
 const [, a] = await call('?session_id=cs_test_paid'), [, b] = await call('?session_id=cs_test_paid');
 const same = a.key.split('.')[0] === b.key.split('.')[0]; fail |= !same; console.log(`${same ? 'ok  ' : 'FAIL'} reload gives the same payload`);
-const asset = await (await worker.fetch(new Request('https://x/'), env)).text(); fail |= asset !== 'asset'; console.log(`${asset === 'asset' ? 'ok  ' : 'FAIL'} non-API paths go to static assets`);
+for (const p of ['/thanks?session_id=cs_test_paid', '/refund', '/terms', '/privacy']) {
+  const asset = await (await worker.fetch(new Request('https://x' + p), env)).text(); fail |= asset !== 'asset'; console.log(`${asset === 'asset' ? 'ok  ' : 'FAIL'} ${p} is served from static assets`);
+}
+// Home and trial demo live on the official site (dim7.jp, GitHub Pages).
+for (const [p, want] of [['/', 'https://dim7.jp/FormantForge/'], ['/index.html', 'https://dim7.jp/FormantForge/'], ['/demo/?edition=trial', 'https://dim7.jp/FormantForge/demo/?edition=trial']]) {
+  const r = await worker.fetch(new Request('https://x' + p), env); const loc = r.headers.get('location');
+  const ok = r.status === 302 && loc === want; fail |= !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${p} -> ${r.status} ${loc}`);
+}
 process.exit(fail);

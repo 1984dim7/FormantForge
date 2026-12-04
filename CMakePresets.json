@@ -63,7 +63,6 @@
     {
       "name": "plugin-windows",
       "displayName": "JUCE 8 Windows x64 VST3 + Standalone",
-      "generator": "Visual Studio 17 2022",
       "architecture": {
         "value": "x64",
         "strategy": "set"
