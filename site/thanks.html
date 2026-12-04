@@ -63,6 +63,12 @@
   </footer>
 </div>
 <script>
+// The landing page lives on dim7.jp (GitHub Pages); keys come from the license Worker. Stripe sends buyers
+// straight to the Worker host, but if this page is opened anywhere else, hand the order over to it.
+const LICENSE_HOST = 'formantforge.ormant-orge.workers.dev';
+if (location.hostname !== LICENSE_HOST && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+  location.replace('https://' + LICENSE_HOST + '/thanks' + location.search);
+}
 (async () => {
   const status = document.getElementById('status');
   const id = new URLSearchParams(location.search).get('session_id');

@@ -5,6 +5,8 @@
 // Vars:    STRIPE_PRODUCT_ID (optional check), DOWNLOAD_URL.
 import { importSigningKey, signLicense } from './license.js';
 
+const OFFICIAL_SITE = 'https://dim7.jp/FormantForge';
+
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -45,6 +47,12 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/api/license' && request.method === 'GET') return issueLicense(url, env);
     if (url.pathname.startsWith('/api/')) return json({ error: 'Not found' }, 404);
+    // The official site is https://dim7.jp/FormantForge/ (GitHub Pages). This host keeps /thanks, /api and the
+    // policy pages Stripe reviewed; its home page and trial demo send visitors there.
+    if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/demo' || url.pathname.startsWith('/demo/')) {
+      const path = url.pathname === '/index.html' ? '/' : url.pathname;
+      return Response.redirect(`${OFFICIAL_SITE}${path}${url.search}`, 302);
+    }
     return env.ASSETS.fetch(request);
   },
 };

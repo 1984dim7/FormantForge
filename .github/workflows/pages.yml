@@ -24,14 +24,16 @@ jobs:
           node-version: '22'
       - name: Install Web UI dependencies
         run: npm --prefix packages/web-ui ci || npm --prefix packages/web-ui install
-      - name: Build Web UI dist
-        run: npm --prefix packages/web-ui run build
+      # Official site at https://dim7.jp/FormantForge/: landing page at / and the free trial (VITE_EDITION=trial)
+      # at /demo/. Same files as the Worker deploy; never publish the unlocked web build here.
+      - name: Build landing page + trial demo
+        run: ./tools/release/build_pages.sh
       - name: Mark .nojekyll for static assets
-        run: touch packages/web-ui/dist/.nojekyll
+        run: touch build/pages-deploy/.nojekyll
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: packages/web-ui/dist
+          path: build/pages-deploy
 
   deploy:
     environment:

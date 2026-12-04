@@ -24,7 +24,7 @@ if [[ -z "${FORMANT_CHECKOUT_URL:-}" && -f "$ROOT_DIR/tools/release/store.env" ]
   # shellcheck source=/dev/null
   source "$ROOT_DIR/tools/release/store.env"
 fi
-CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://formantforge.ormant-orge.workers.dev/#pricing}"
+CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://dim7.jp/FormantForge/#pricing}"
 
 OUT_DIR="$ROOT_DIR/dist-installer"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/formantforge-pkg.XXXXXX")"

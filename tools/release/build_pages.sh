@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Build the public site: landing page at / and the free browser trial at /demo/.
-# Output: build/pages-deploy/, served with the license Worker at https://formantforge.ormant-orge.workers.dev
+# Output: build/pages-deploy/, published two ways from the same files:
+#   - https://dim7.jp/FormantForge/  official site (GitHub Pages, .github/workflows/pages.yml runs this script)
+#   - https://formantforge.ormant-orge.workers.dev  license Worker: /thanks, /api/license and the policy pages
+#     Stripe reviewed; its / and /demo/ redirect to dim7.jp (site-worker/src/index.js)
 #
 #   ./tools/release/build_pages.sh            # build only
 #   ./tools/release/build_pages.sh --deploy   # build, then publish as a Cloudflare Workers static site (needs `npx wrangler login` once)
@@ -11,7 +14,7 @@ cd "$ROOT_DIR"
 
 # shellcheck source=/dev/null
 [[ -f tools/release/store.env ]] && source tools/release/store.env
-CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://formantforge.ormant-orge.workers.dev/#pricing}"
+CHECKOUT_URL="${FORMANT_CHECKOUT_URL:-https://dim7.jp/FormantForge/#pricing}"
 
 VITE_EDITION=trial VITE_CHECKOUT_URL="$CHECKOUT_URL" \
   npm --prefix packages/web-ui run build

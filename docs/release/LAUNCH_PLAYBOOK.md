@@ -74,7 +74,11 @@ node tools/release/issue_owner_key.mjs --print    # print a fresh key to paste i
 
 ---
 
-## 4. Deploy Landing Page + Free Browser Trial Demo (Cloudflare Workers)
+## 4. Official Site (dim7.jp) + License Worker (Cloudflare Workers)
+
+The official site is **https://dim7.jp/FormantForge/** (the link in the Instagram bio). `.github/workflows/pages.yml` runs `build_pages.sh` on every push to `main` and publishes `build/pages-deploy` to GitHub Pages: landing page at `/FormantForge/`, free trial at `/FormantForge/demo/` (always `VITE_EDITION=trial`; never publish the unlocked web build there). `dim7.jp` DNS stays as is (Cloudflare DNS only, GitHub Pages behind it).
+
+The Worker host below keeps what needs a server or was given to Stripe: `/thanks`, `/api/license`, `/refund`, `/terms`, `/privacy`. Its `/` and `/demo/` redirect to dim7.jp (`site-worker/src/index.js`, `run_worker_first` in `wrangler.jsonc`). If `thanks.html` is opened on dim7.jp it hands the order over to the Worker host.
 
 ```bash
 ./tools/release/build_pages.sh            # builds build/pages-deploy/

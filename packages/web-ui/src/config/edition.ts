@@ -1,6 +1,6 @@
 export const DEFAULT_CHECKOUT_URL: string =
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_CHECKOUT_URL) ||
-  'https://formantforge.ormant-orge.workers.dev/#pricing';
+  'https://dim7.jp/FormantForge/#pricing';
 
 export function isTrialMode(): boolean {
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;

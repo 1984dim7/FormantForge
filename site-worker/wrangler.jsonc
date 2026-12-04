@@ -6,7 +6,7 @@
   "assets": {
     "directory": "../build/pages-deploy",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/", "/index.html", "/demo", "/demo/*"]
   },
   "vars": {
     // Fill in after creating the product and the macOS download (see LAUNCH_PLAYBOOK.md).
