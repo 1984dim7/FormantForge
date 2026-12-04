@@ -4,6 +4,7 @@
 #include "formant/geometry/ParametricBuilders.hpp"
 #include "formant/schema/ParamRegistry.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -1463,7 +1464,8 @@ int main() {
             eng->noteOn(69, 0.9f); // A4 = 440 Hz
             for (int off = 0; off < kFrames; off += kBlock) {
                 eng->processBlock(outL.data(), outR.data(), kBlock);
-                for (int i = 0; i < kBlock; ++i) {
+                const int n = std::min(kBlock, kFrames - off); // 24000 is not a multiple of 128
+                for (int i = 0; i < n; ++i) {
                     mono[static_cast<size_t>(off + i)] = 0.5f * (outL[i] + outR[i]);
                 }
             }

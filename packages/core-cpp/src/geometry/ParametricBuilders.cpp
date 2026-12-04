@@ -433,7 +433,8 @@ void buildGrandOrPlateShell(const InstrumentSpec& spec, MeshData& mesh, bool gra
 
     std::vector<int> rInBot(nPerim), rInTop(nPerim), rOutTop(nPerim), rOutBot(nPerim);
     for (int k = 0; k < nPerim; ++k) {
-        const Vec3& p = mesh.vertices[static_cast<size_t>(perim[k].gridVid)];
+        // A copy, not a reference: pushPinnedVert below grows mesh.vertices, which can reallocate it.
+        const Vec3 p = mesh.vertices[static_cast<size_t>(perim[k].gridVid)];
         double dx = p.x;
         double dz = p.z;
         double rLen = std::max(1e-6, std::hypot(dx, dz));
@@ -561,8 +562,9 @@ void buildGrandOrPlateShell(const InstrumentSpec& spec, MeshData& mesh, bool gra
         addQuadOriented(lidBot[lnx][iz], lidBot[lnx][iz + 1], lidTop[lnx][iz + 1], lidTop[lnx][iz], {1.0, 0.0, 0.0});
     }
     // Lid prop stick holding the raised treble edge
-    const Vec3& propBaseSrc = mesh.vertices[grid[static_cast<int>(0.42 * nx)][nz]];
-    const Vec3& propTopSrc = mesh.vertices[lidBot[static_cast<int>(0.42 * lnx)][lnz]];
+    // Copies: addStrut appends to mesh.vertices, which can reallocate it under a reference.
+    const Vec3 propBaseSrc = mesh.vertices[grid[static_cast<int>(0.42 * nx)][nz]];
+    const Vec3 propTopSrc = mesh.vertices[lidBot[static_cast<int>(0.42 * lnx)][lnz]];
     addStrut({propBaseSrc.x, rimH * 0.95, propBaseSrc.z}, propTopSrc, 0.008, 0.008);
 
     // 5. Overstrung Piano String Fan spanning from front pinblock across bridge to curved tail
@@ -1457,7 +1459,7 @@ void buildAcousticGuitarBody(const InstrumentSpec& spec, MeshData& mesh) {
         std::vector<int> dropRing;
         dropRing.reserve(static_cast<size_t>(kRing));
         for (int r = 0; r < kRing; ++r) {
-            const Vec3& pTop = mesh.vertices[static_cast<size_t>(holeRingVerts[static_cast<size_t>(r)])];
+            const Vec3 pTop = mesh.vertices[static_cast<size_t>(holeRingVerts[static_cast<size_t>(r)])];
             int vid = static_cast<int>(mesh.vertices.size());
             mesh.vertices.push_back({pTop.x, pTop.y - 0.012, pTop.z});
             mesh.uvCoords.push_back({static_cast<float>(holeU), static_cast<float>(holeV)});
