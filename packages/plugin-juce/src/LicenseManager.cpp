@@ -108,29 +108,40 @@ void LicenseManager::activateAsync(const juce::String& licenseKey, std::function
     juce::ignoreUnused(licenseKey);
     juce::MessageManager::callAsync([cb = std::move(callback)]() { cb(getStatus()); });
 #else
-    const juce::String cleanKey = licenseKey.removeCharacters(" \t\r\n");
-    LicenseStatus res;
-    if (cleanKey.isEmpty()) {
-        res = getStatus();
-        res.error = "Please enter a license key.";
-    } else {
-        const CheckedKey checked = checkKey(cleanKey);
-        if (checked.valid && saveStoredKey(cleanKey)) {
-            res = getStatus();
+    juce::String cleanKey = licenseKey.removeCharacters(" \t\r\n");
+    juce::Thread::launch([movedKey = std::move(cleanKey), workerCb = std::move(callback)]() mutable {
+        LicenseStatus outStatus;
+        if (movedKey.isEmpty()) {
+            outStatus = getStatus();
+            outStatus.error = "Please enter a license key.";
         } else {
-            res = getStatus();
-            res.error = checked.valid ? "Could not save the license file." : checked.error;
+            const CheckedKey checked = checkKey(movedKey);
+            if (checked.valid && saveStoredKey(movedKey)) {
+                outStatus = getStatus();
+            } else {
+                outStatus = getStatus();
+                outStatus.error = checked.valid ? "Could not save the license file." : checked.error;
+            }
         }
-    }
-    juce::MessageManager::callAsync([cb = std::move(callback), res]() { cb(res); });
+        juce::MessageManager::callAsync([doneCb = std::move(workerCb), finalStatus = std::move(outStatus)]() {
+            doneCb(finalStatus);
+        });
+    });
 #endif
 }
 
 void LicenseManager::deactivateAsync(std::function<void(LicenseStatus)> callback) {
-#if !JUCE_IOS
-    getLicenseFile().deleteFile();
-#endif
+#if JUCE_IOS
     juce::MessageManager::callAsync([cb = std::move(callback)]() { cb(getStatus()); });
+#else
+    juce::Thread::launch([workerCb = std::move(callback)]() mutable {
+        getLicenseFile().deleteFile();
+        LicenseStatus outStatus = getStatus();
+        juce::MessageManager::callAsync([doneCb = std::move(workerCb), finalStatus = std::move(outStatus)]() {
+            doneCb(finalStatus);
+        });
+    });
+#endif
 }
 
 } // namespace ff::plugin

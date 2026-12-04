@@ -13,15 +13,17 @@ import { BrowserWasmBridge } from './audio/BrowserWasmBridge';
 import { hasNativeHostBridge, NativeHostBridge } from './audio/NativeHostBridge';
 import { startWebMidi } from './audio/MidiInput';
 import { PianoKeyboard } from './components/PianoKeyboard';
-import { AbxTestController } from './components/AbxTestModal';
-import { PresetBrowser, PresetCatalogItem } from './components/PresetBrowser';
-import { SpectrumAndModes, SpectrumViewMode } from './components/SpectrumAndModes';
+import { getLocalizedPresetName, MaterialOptionItem, PresetBrowser, PresetCatalogItem } from './components/PresetBrowser';
+import { SpectrumAndModes } from './components/SpectrumAndModes';
+import { TutorialModalController } from './components/TutorialModal';
+import { ExciterDirectionPad } from './components/ExciterDirectionPad';
+import { RoomSpacePad } from './components/RoomSpacePad';
+import { APP_VERSION } from './config/version';
 import { DEFAULT_CHECKOUT_URL, isTrialMode, TRIAL_ALLOWED_SLUGS } from './config/edition';
-import { getInitialLang, HELP_ITEMS, I18nKey, InstrumentCategory, Lang, saveLang, t, TIP_DICT } from './config/i18n';
-import { describeVerificationStatus } from './config/verificationStatus';
+import { getInitialLang, I18nKey, Lang, saveLang, t, TIP_DICT } from './config/i18n';
 import { computeStringPhysics, getAllowedExciters, STRING_MATERIALS } from './config/physicsRules';
 import { applyHostPlatform } from './config/platform';
-import { applyTheme, getInitialTheme, ThemeId, THEMES } from './config/themes';
+import { applyTheme } from './config/themes';
 import { iconSvg } from './ui/icons';
 import { BRAND_ICON_SVG, BRAND_WORDMARK_SVG } from './brand/brandMarks';
 import { buildConversionSpecFromBundle, makeCircleOutline } from './workshop/OutlineMath';
@@ -52,64 +54,188 @@ const BODY_TYPES = [
 
 const HIDDEN_BODY_TYPES: Record<number, { labelEn: string; labelJa: string }> = {
   0: { labelEn: 'Grand Piano Soundboard (Preset)', labelJa: 'グランドピアノ響板 (プリセット専用)' },
+  5: { labelEn: 'Imported 3D Mesh (.OBJ/.STL)', labelJa: '外部3Dメッシュ (.OBJ/.STL)' },
   9: { labelEn: 'Workshop Custom Outline', labelJa: '工房カスタム輪郭' },
   10: { labelEn: 'Revolved 3D Object', labelJa: '回転体オブジェクト (3D)' }
 };
 
-const ROOM_TYPES = [
-  { value: 0, labelEn: 'Anechoic Lab (Dry Direct)', labelJa: '無響計測室 (直接音のみ)' },
-  { value: 1, labelEn: 'Luthier Workshop (4.8×3.8m Wood)', labelJa: '楽器工房 (4.8×3.8m 木質小部屋)' },
-  { value: 2, labelEn: 'Recital Studio (9.5×7.2m)', labelJa: 'リサイタルスタジオ (9.5×7.2m)' },
-  { value: 3, labelEn: 'Concert Hall (22×14m)', labelJa: 'コンサートホール (22×14m)' },
-  { value: 4, labelEn: 'Stone Cathedral (34×18m)', labelJa: '石造り大聖堂 (34×18m)' }
+function getMaterialSwatchColor(matId: number): string {
+  const map: Record<number, string> = {
+    0: '#d6a674',  // Sitka Spruce
+    13: '#c88355', // Red Cedar
+    14: '#dba463', // Flamed Maple
+    2: '#8f4f38',  // Rosewood
+    11: '#495264', // Grenadilla
+    15: '#b7c76b', // Bamboo
+    25: '#e3cca6', // Paulownia Kiri
+    1: '#d49d56',  // Bell Bronze
+    16: '#e5be62', // Brass
+    17: '#d47c55', // Copper
+    4: '#a8bdd4',  // Steel
+    20: '#6e7e91', // Cast Iron
+    5: '#cbd9e8',  // Aluminum
+    10: '#9ab4ce', // Titanium
+    6: '#f4c855',  // 24K Gold
+    22: '#9ab0c4', // Pure Beryllium
+    23: '#4c5460', // Pure Tungsten
+    24: '#c0ccd8', // Vitreloy Bulk Metallic Glass
+    27: '#59616d', // Pure Lead
+    29: '#8994a4', // Muonionalusta Meteorite
+    33: '#a676e6', // Bismuth Crystal
+    38: '#a6aebc', // Nitinol SMA
+    18: '#eef4fa', // Porcelain
+    3: '#80eeff',  // Quartz Crystal
+    7: '#596b85',  // Obsidian
+    21: '#9ce7ff', // Acrylic
+    26: '#d4f4ff', // Bohemian Lead Crystal
+    28: '#505a64', // Sanukite
+    30: '#4e6386', // Single-Crystal Silicon
+    39: '#9ef238', // Uranium Glass
+    19: '#394557', // CFRP
+    9: '#a8f3ff',  // Glacial Ice
+    8: '#dffbff',  // Diamond
+    12: '#c084fc', // Exotic
+    31: '#d8c298', // Stretched Rawhide
+    32: '#ede2c8', // Mammoth Ivory
+    34: '#2ce0ec', // Auxetic Metamaterial
+    35: '#9ad8ff', // Silica Aerogel
+    36: '#323842', // Acoustic Elastomer
+    37: '#444b57'  // Pyrolytic Graphite
+  };
+  return map[matId] ?? '#94a3b8';
+}
+
+const MATERIALS: Array<{
+  value: number;
+  labelEn: string;
+  labelJa: string;
+  descEn: string;
+  descJa: string;
+  group: MaterialOptionItem['group'];
+  E: number;
+  aniso: number;
+  rho: number;
+  nu: number;
+  alpha: number;
+}> = [
+  { value: 0, labelEn: 'Sitka Spruce (Orthotropic Wood)', labelJa: 'シトカ・スプルース (木材/異方性)', descEn: 'Featherweight grain-aligned tonewood; crisp acoustic projection.', descJa: '軽量で繊維方向に強い楽器響板の王道。澄んだ立ち上がり。', group: 'wood', E: 13.8, aniso: 0.075, rho: 430, nu: 0.37, alpha: 1.6 },
+  { value: 13, labelEn: 'Western Red Cedar (Warm Acoustic Top)', labelJa: 'ウエスタンレッドシダー (米杉)', descEn: 'Softer warm-voiced wood that blooms easily on gentle touches.', descJa: '柔らかく温かみのある杉材。弱打でも豊かな低中域。', group: 'wood', E: 9.2, aniso: 0.08, rho: 370, nu: 0.38, alpha: 1.9 },
+  { value: 14, labelEn: 'Flamed Tone Maple (Carved Violin Back)', labelJa: 'フレイムド・メイプル (楓)', descEn: 'Dense curly maple balancing woody warmth and bright bite.', descJa: '適度な密度と張りを持つ楓材。輪郭がくっきり響く。', group: 'wood', E: 12.6, aniso: 0.12, rho: 630, nu: 0.36, alpha: 1.5 },
+  { value: 2, labelEn: 'Honduran Rosewood (Tone Bar)', labelJa: 'ホンジュラス・ローズウッド', descEn: 'Oil-rich marimba hardwood with deep, focused fundamental.', descJa: 'マリンバに用いられる重厚硬質な黒檀系木材。深い基音。', group: 'wood', E: 16.5, aniso: 0.11, rho: 840, nu: 0.35, alpha: 1.4 },
+  { value: 11, labelEn: 'Grenadilla Blackwood (Woodwind)', labelJa: 'グラナディラ (管楽器黒檀)', descEn: 'Ultra-dense African blackwood for dark, woody woodwind sheen.', descJa: '水に沈む超高密度木管材。重く引き締まった木質トーン。', group: 'wood', E: 17.6, aniso: 0.14, rho: 1270, nu: 0.36, alpha: 1.9 },
+  { value: 15, labelEn: 'Moso Bamboo (Natural Fiber Tube)', labelJa: '孟宗竹 (バンブー)', descEn: 'Hollow vascular fibers give fast, hollow, Asian reed-like timbre.', descJa: 'しなやかな竹繊維による素早く中空感のある自然な響き。', group: 'wood', E: 18.5, aniso: 0.09, rho: 720, nu: 0.32, alpha: 1.3 },
+  { value: 25, labelEn: 'Paulownia / Aizu Kiri (Ultra-Light)', labelJa: '桐・会津桐 (箏響板 / 超軽量材)', descEn: 'Ultra-light Japanese koto tonewood with airy, fastblooming decay.', descJa: '箏の響板に使う超軽量な桐材。柔らかく空気感のある余韻。', group: 'wood', E: 6.8, aniso: 0.068, rho: 280, nu: 0.36, alpha: 1.85 },
+  { value: 1, labelEn: 'Cast Bell Bronze', labelJa: '鋳造青銅 (ベルブロンズ)', descEn: 'Classic B20 bell alloy with lush, long-ringing golden overtones.', descJa: '鐘やシンバルに使われる伝統的青銅。華麗な倍音と長い余韻。', group: 'metal', E: 105.0, aniso: 1.0, rho: 8600, nu: 0.34, alpha: 0.42 },
+  { value: 16, labelEn: 'Cartridge Brass (Cymbal / Horn)', labelJa: '真鍮 (ブラス/シンバル)', descEn: 'Bright golden alloy with bold mid-high metallic shimmer.', descJa: '明るく華やかな金管の響き。中高域の張り出しが際立つ。', group: 'metal', E: 110.0, aniso: 1.0, rho: 8530, nu: 0.34, alpha: 0.46 },
+  { value: 17, labelEn: 'Pure Oxygen-Free Copper', labelJa: '純銅 (コッパー)', descEn: 'Softer, slightly darker copper metal with warm mellow decay.', descJa: '柔らかく落ち着いた響きの純銅。金属感が角立ちにくい。', group: 'metal', E: 117.0, aniso: 1.0, rho: 8960, nu: 0.34, alpha: 0.72 },
+  { value: 4, labelEn: 'Tempered Spring Steel', labelJa: '焼入れバネ鋼 (スチール)', descEn: 'Elastic high-carbon steel with clean, sustained bright chime.', descJa: '伸びやかで均一な金属音。スチールパンや鐘に最適。', group: 'metal', E: 205.0, aniso: 1.0, rho: 7850, nu: 0.29, alpha: 0.38 },
+  { value: 20, labelEn: 'Gray Cast Iron (Pan / Frame)', labelJa: 'ねずみ鋳鉄 (キャストアイアン)', descEn: 'Flake graphite dampens ringing into a dry, gritty industrial thud.', descJa: '内部黒鉛により余韻が抑えられた無骨でドライな鉄の響き。', group: 'metal', E: 115.0, aniso: 1.0, rho: 7200, nu: 0.26, alpha: 1.25 },
+  { value: 5, labelEn: 'Aerospace Aluminum 6061', labelJa: '航空機用アルミ合金 6061', descEn: 'Light, crisp aluminum alloy with fast attack and pure sustain.', descJa: '軽くクリアで素直な立ち上がり。音叉や鉄琴に近い響き。', group: 'metal', E: 69.0, aniso: 1.0, rho: 2700, nu: 0.33, alpha: 0.55 },
+  { value: 10, labelEn: 'Titanium Grade 5', labelJa: 'チタン合金 Grade 5', descEn: 'High strength-to-weight ratio for pure, glassy metallic bell sustain.', descJa: '軽量高強度で澄み切った金属倍音が長く伸びるチタン合金。', group: 'metal', E: 114.0, aniso: 1.0, rho: 4430, nu: 0.34, alpha: 0.34 },
+  { value: 6, labelEn: '24K Pure Gold (Ultra-Dense)', labelJa: '24K 純金 (超高密度金属)', descEn: 'Extreme mass lowers pitch for a syrupy, velvet-warm golden bell.', descJa: '圧倒的な比重で低く甘い音程が重厚に響く純金トーン。', group: 'metal', E: 79.0, aniso: 1.0, rho: 19300, nu: 0.42, alpha: 0.65 },
+  { value: 22, labelEn: 'Pure Acoustic Beryllium (12.4 km/s)', labelJa: '純ベリリウム (超高音速ツイーター材)', descEn: 'Forbidden ultra-fast tweeter metal; razor-sharp pitch & air.', descJa: '高級ツイーター材の超音速金属。極めて高い音程と解像度。', group: 'metal', E: 287.0, aniso: 1.0, rho: 1850, nu: 0.05, alpha: 0.24 },
+  { value: 23, labelEn: 'Pure Tungsten (Max Impedance)', labelJa: '純タングステン (超高音響インピーダンス)', descEn: 'Maximum acoustic impedance; heavy tank mass yet cold crystalline ring.', descJa: '最大級の音響インピーダンス。重戦車のような質量と硬質な鐘音。', group: 'metal', E: 411.0, aniso: 1.0, rho: 19250, nu: 0.28, alpha: 0.22 },
+  { value: 24, labelEn: 'Bulk Metallic Glass (Vitreloy-1)', labelJa: 'バルク金属ガラス (リキッドメタル)', descEn: 'Amorphous alloy with near-zero internal friction and glassy sustain.', descJa: '結晶粒界ゼロのアモルファス金属。驚くほど減衰しない長い余韻。', group: 'metal', E: 96.0, aniso: 1.0, rho: 6125, nu: 0.36, alpha: 0.09 },
+  { value: 27, labelEn: 'Pure Acoustic Lead (Heavy Damped)', labelJa: '純鉛 (高質量・無響重金属)', descEn: 'Ultra-heavy, ultra-soft metal producing a dull, deadened thud.', descJa: '極端に重く柔らかい無響金属。ほとんど響かない鈍い重低音。', group: 'metal', E: 16.0, aniso: 1.0, rho: 11340, nu: 0.44, alpha: 6.2 },
+  { value: 29, labelEn: 'Muonionalusta Iron Meteorite', labelJa: 'ムオニオナルスタ鉄隕石 (ウィドマンシュテッテン)', descEn: 'Octahedrite crystal bands create slight stereo beating & shimmer.', descJa: '宇宙由来の結晶構造が微細な異方性のうなりと澄んだ余韻を生む。', group: 'metal', E: 198.0, aniso: 0.74, rho: 7870, nu: 0.29, alpha: 0.28 },
+  { value: 33, labelEn: 'Hopper Bismuth Crystal (Stepped Oxide)', labelJa: 'ビスマス結晶 (虹色酸化皮膜)', descEn: 'Dense stepped crystal geometry yielding eerie, dense cluster partials.', descJa: '階段状結晶による独特で妖しい金属的クラスター倍音。', group: 'metal', E: 32.0, aniso: 1.0, rho: 9780, nu: 0.33, alpha: 0.92 },
+  { value: 38, labelEn: 'Nitinol Shape-Memory Alloy (NiTi)', labelJa: 'ニチノール (温度相転移・形状記憶合金)', descEn: 'Superelastic alloy bridging muted low ring and shimmering high steel.', descJa: '超弾性を持つ特殊合金。温度で剛性と響きが劇的に変化。', group: 'metal', E: 83.0, aniso: 1.0, rho: 6450, nu: 0.33, alpha: 0.35 },
+  { value: 18, labelEn: 'Fine Kiln Porcelain (Ceramic)', labelJa: '白磁・陶磁器 (ポーセリン)', descEn: 'Vitreous ceramic bowl tone—bright, delicate, and clean.', descJa: '高温焼成の磁器。凛とした透明感ある硬質な響き。', group: 'glass', E: 74.0, aniso: 1.0, rho: 2450, nu: 0.22, alpha: 0.52 },
+  { value: 3, labelEn: 'Optical Quartz Crystal', labelJa: '光学石英クリスタル', descEn: 'Pure fused silica; celestial, long-sustaining glass singing tone.', descJa: '純粋な石英ガラス。天上的で透明感あふれる長いサステイン。', group: 'glass', E: 72.0, aniso: 1.0, rho: 2200, nu: 0.17, alpha: 0.28 },
+  { value: 7, labelEn: 'Volcanic Obsidian (Glass)', labelJa: '黒曜石 (オブシディアン/火山ガラス)', descEn: 'Dense natural volcanic glass with icy attack and brittle sparkle.', descJa: '鋭利で澄んだ高域と冷たいアタックを持つ天然火山ガラス。', group: 'glass', E: 70.0, aniso: 1.0, rho: 2400, nu: 0.20, alpha: 0.22 },
+  { value: 21, labelEn: 'Optical Acrylic (Polymer)', labelJa: '光学アクリル樹脂', descEn: 'Soft, damped clear polymer producing warm hollow xylophone thumps.', descJa: '柔らかく温かいプラスチック共鳴。素朴で短いマレット音。', group: 'glass', E: 3.2, aniso: 1.0, rho: 1180, nu: 0.37, alpha: 3.4 },
+  { value: 26, labelEn: 'Bohemian Lead Crystal (24% PbO)', labelJa: 'ボヘミアン・レッドクリスタル', descEn: 'Lead-doped wine-glass crystal with rich, shimmering singing-rim ring.', descJa: '高密度鉛ガラスが奏でるワイングラス特有の豊潤な倍音。', group: 'glass', E: 62.0, aniso: 1.0, rho: 3100, nu: 0.23, alpha: 0.24 },
+  { value: 28, labelEn: 'Sanukite Ringing Stone (Lithophone)', labelJa: 'サヌカイト (カンカン石・讃岐岩)', descEn: 'Japanese volcanic ringing stone famous for clear lithophone chimes.', descJa: '叩くと澄んだ高音が響く日本の天然石楽器（カンカン石）。', group: 'glass', E: 78.0, aniso: 0.86, rho: 2680, nu: 0.23, alpha: 0.16 },
+  { value: 30, labelEn: 'Single-Crystal MEMS Silicon', labelJa: '単結晶シリコン (超ハイQ半導体)', descEn: 'Defect-free semiconductor wafer with ultra-high Q and subtle anisotropy.', descJa: '欠陥のない半導体ウェハ。極小損失と結晶方位のうなり。', group: 'glass', E: 169.0, aniso: 0.77, rho: 2329, nu: 0.22, alpha: 0.08 },
+  { value: 39, labelEn: 'Fluorescent Uranium Glass (Vaseline)', labelJa: 'ウランガラス (紫外線蛍光ガラス)', descEn: 'Glowing emerald antique glass with liquid, jewel-like chime partials.', descJa: '蛍光発光する希少なウランガラス。宝石のように澄んだ響き。', group: 'glass', E: 66.0, aniso: 1.0, rho: 2580, nu: 0.21, alpha: 0.26 },
+  { value: 19, labelEn: 'Carbon Fiber Composite', labelJa: 'カーボンファイバー (CFRP)', descEn: 'Featherweight woven carbon; super-stiff transient and dry acoustic punch.', descJa: '超軽量・超高剛性のCFRP。現代的でタイトなアタック感。', group: 'exotic', E: 135.0, aniso: 0.22, rho: 1580, nu: 0.28, alpha: 0.95 },
+  { value: 9, labelEn: 'Glacial Ice', labelJa: '氷河の氷 (クリオ・アイス)', descEn: 'Sub-zero crystalline ice with fragile, watery decaying harmonics.', descJa: '極低温の氷河氷。儚く冷ややかなクリオ倍音と自然な減衰。', group: 'exotic', E: 9.3, aniso: 1.0, rho: 917, nu: 0.33, alpha: 2.4 },
+  { value: 8, labelEn: 'Single-Crystal Diamond', labelJa: '単結晶ダイヤモンド', descEn: 'Extreme 17 km/s wave speed; stratospheric ultra-pure crystalline ping.', descJa: '秒速17kmの極限音速。超高音域まで一切濁らないダイヤモンド音色。', group: 'exotic', E: 1050.0, aniso: 1.0, rho: 3515, nu: 0.10, alpha: 0.12 },
+  { value: 31, labelEn: 'Stretched Rawhide Parchment', labelJa: '天然羊皮紙・本革膜 (フレームドラム)', descEn: 'Supple organic skin membrane suited for deep frame drums & banjos.', descJa: '柔軟で温かみのある本革の膜。深い太鼓やバンジョーの鳴り。', group: 'exotic', E: 2.4, aniso: 0.45, rho: 960, nu: 0.40, alpha: 4.6 },
+  { value: 32, labelEn: 'Fossil Mammoth Ivory', labelJa: '化石マンモスアイボリー (象牙)', descEn: 'Organic bio-mineral ivory blending wood warmth with porcelain clarity.', descJa: '木の温もりと磁器の芯を併せ持つ天然象牙の気品ある響き。', group: 'exotic', E: 17.5, aniso: 0.56, rho: 1880, nu: 0.32, alpha: 1.25 },
+  { value: 34, labelEn: 'Auxetic Negative-Poisson Lattice', labelJa: 'オーゼティック負ポアソンメタマテリアル', descEn: 'Re-entrant metamaterial with negative Poisson ratio twisting overtones.', descJa: '負のポアソン比（ν=-0.38）が異常な曲げねじれ倍音比を生む特殊構造。', group: 'exotic', E: 45.0, aniso: 1.0, rho: 1650, nu: -0.38, alpha: 0.36 },
+  { value: 35, labelEn: 'Silica Aerogel (Frozen Smoke)', labelJa: 'シリカエアロゲル (凍った煙 / 超低密度)', descEn: '99% air porous solid; bizarre sub-bass whispering fragile resonance.', descJa: '体積の大半が空気の超低密度固体。幽玄で不思議な極低域共鳴。', group: 'exotic', E: 0.025, aniso: 1.0, rho: 120, nu: 0.20, alpha: 1.65 },
+  { value: 36, labelEn: 'Subsonic Acoustic Elastomer', labelJa: '超低音速エラストマー (亜音速ゴム)', descEn: 'Subsonic rubbery solid producing rubber-ball boings & heavy thuds.', descJa: '空気より遅い亜音速ポリマー。弾むような重厚な無響低音。', group: 'exotic', E: 0.08, aniso: 1.0, rho: 1150, nu: 0.47, alpha: 9.5 },
+  { value: 37, labelEn: 'Pyrolytic Graphite Laminate', labelJa: '熱分解グラファイト (磁気浮上超異方性)', descEn: 'Extreme directional anisotropy splits modes into ghostly dual voices.', descJa: '異方性比0.03の積層炭素。直交方向のピッチ差が生む幻想的な響き。', group: 'exotic', E: 480.0, aniso: 0.03, rho: 2200, nu: 0.25, alpha: 0.26 },
+  { value: 12, labelEn: 'Custom Exotic Material', labelJa: 'カスタム特殊素材', descEn: 'Freely dial E, density ρ, Poisson ν, and loss α directly.', descJa: 'ヤング率・密度・ポアソン比・内部減衰を自由に設計できるカスタム素材。', group: 'exotic', E: 85.0, aniso: 1.0, rho: 5000, nu: 0.30, alpha: 0.6 }
 ];
 
-const MATERIALS = [
-  { value: 0, labelEn: 'Sitka Spruce (Orthotropic Wood)', labelJa: 'シトカ・スプルース (木材/異方性)', E: 13.8, aniso: 0.075, rho: 430, nu: 0.37, alpha: 1.6 },
-  { value: 1, labelEn: 'Cast Bell Bronze', labelJa: '鋳造青銅 (ベルブロンズ)', E: 105.0, aniso: 1.0, rho: 8600, nu: 0.34, alpha: 0.42 },
-  { value: 2, labelEn: 'Honduran Rosewood', labelJa: 'ホンジュラス・ローズウッド', E: 16.5, aniso: 0.11, rho: 840, nu: 0.35, alpha: 1.4 },
-  { value: 3, labelEn: 'Optical Quartz Crystal', labelJa: '光学石英クリスタル', E: 72.0, aniso: 1.0, rho: 2200, nu: 0.17, alpha: 0.28 },
-  { value: 4, labelEn: 'Tempered Spring Steel', labelJa: '焼入れバネ鋼 (スチール)', E: 205.0, aniso: 1.0, rho: 7850, nu: 0.29, alpha: 0.38 },
-  { value: 5, labelEn: 'Aerospace Aluminum 6061', labelJa: '航空機用アルミ合金 6061', E: 69.0, aniso: 1.0, rho: 2700, nu: 0.33, alpha: 0.55 },
-  { value: 6, labelEn: '24K Pure Gold (Ultra-Dense)', labelJa: '24K 純金 (超高密度金属)', E: 79.0, aniso: 1.0, rho: 19300, nu: 0.42, alpha: 0.65 },
-  { value: 7, labelEn: 'Volcanic Obsidian (Glass)', labelJa: '黒曜石 (オブシディアン/火山ガラス)', E: 70.0, aniso: 1.0, rho: 2400, nu: 0.20, alpha: 0.22 },
-  { value: 8, labelEn: 'Single-Crystal Diamond', labelJa: '単結晶ダイヤモンド', E: 1050.0, aniso: 1.0, rho: 3515, nu: 0.10, alpha: 0.12 },
-  { value: 9, labelEn: 'Glacial Ice', labelJa: '氷河の氷 (クリオ・アイス)', E: 9.3, aniso: 1.0, rho: 917, nu: 0.33, alpha: 2.4 },
-  { value: 10, labelEn: 'Titanium Grade 5', labelJa: 'チタン合金 Grade 5', E: 114.0, aniso: 1.0, rho: 4430, nu: 0.34, alpha: 0.34 },
-  { value: 11, labelEn: 'Grenadilla Blackwood', labelJa: 'グラナディラ (管楽器黒檀)', E: 17.6, aniso: 0.14, rho: 1270, nu: 0.36, alpha: 1.9 },
-  { value: 12, labelEn: 'Custom Exotic Material', labelJa: 'カスタム特殊素材', E: 85.0, aniso: 1.0, rho: 5000, nu: 0.30, alpha: 0.6 }
-];
-
-const BOUNDARIES = [
-  { value: 0, labelEn: 'Clamped Rim', labelJa: '外周固定 (Clamped)' },
-  { value: 1, labelEn: 'Pinned Edges', labelJa: '単純支持 (Pinned)' },
-  { value: 2, labelEn: 'Free-Free Suspension', labelJa: '完全自由支持 (Free-Free)' },
-  { value: 3, labelEn: 'Marimba Nodal Mounts', labelJa: 'マリンバ節点支持' },
-  { value: 4, labelEn: 'Crown / Foot Mount', labelJa: '頂点・底面固定' }
-];
+function getAllowedBoundariesForBody(
+  bodyType: number,
+  lengthM: number,
+  widthM: number,
+  lang: Lang
+): Array<{ value: number; label: string }> {
+  if (bodyType === 2) {
+    return [
+      { value: 3, label: t('supNodes', lang) },
+      { value: 2, label: t('supFree', lang) },
+      { value: 0, label: t('supClamped', lang) }
+    ];
+  }
+  if (bodyType === 1 || bodyType === 10) {
+    const isTallHungBell = bodyType === 1 && lengthM >= widthM * 0.92;
+    return [
+      { value: 4, label: isTallHungBell ? t('supCrown', lang) : t('supFloor', lang) },
+      { value: 2, label: t('supFree', lang) }
+    ];
+  }
+  if (bodyType === 7 || bodyType === 8) {
+    return [
+      { value: 0, label: t('supClamped', lang) },
+      { value: 2, label: t('supFree', lang) }
+    ];
+  }
+  if (bodyType === 4 || bodyType === 5 || bodyType === 6) {
+    return [
+      { value: 0, label: t('supPinned', lang) },
+      { value: 2, label: t('supFree', lang) }
+    ];
+  }
+  return [
+    { value: 0, label: t('supClamped', lang) },
+    { value: 1, label: t('supPinned', lang) },
+    { value: 2, label: t('supFree', lang) }
+  ];
+}
 
 interface UnifiedInstrumentEntry {
   key: string;
   slug: string;
   name: string;
-  category: Exclude<InstrumentCategory, 'all' | 'exotic'>;
+  category: string;
+  shapeFamily: number;
   isExotic: boolean;
   locked: boolean;
   source: { kind: 'preset'; index: number } | { kind: 'file'; file: string };
 }
 
+function resolveShapeFamily(slug: string, name: string): number {
+  const s = `${slug} ${name}`.toLowerCase();
+  if (/(flute|clarinet|oboe|bore|chime|tubular-bell)/.test(s)) return 6;
+  if (/(guitar)/.test(s)) return 7;
+  if (/(violin|cello)/.test(s)) return 8;
+  if (/(marimba|glockenspiel)/.test(s)) return 2;
+  if (/(bell|bowl|wine-glass|gong|tam-tam|skillet|pan|tongue-drum|drum)/.test(s)) return 1;
+  if (/(piano|soundboard|harp|plate)/.test(s)) return 3;
+  if (/(box|cajon)/.test(s)) return 4;
+  return 3;
+}
+
 function classifyInstrument(slug: string, name: string): {
-  category: Exclude<InstrumentCategory, 'all' | 'exotic'>;
+  category: string;
+  shapeFamily: number;
   isExotic: boolean;
 } {
   const s = `${slug} ${name}`.toLowerCase();
-  const isExotic = /(gold|obsidian|diamond|cryo|ice|sapphire|titanium)/.test(s);
+  const isExotic = /(gold|obsidian|diamond|cryo|ice|sapphire|titanium|beryllium|tungsten|meteorite|bismuth|auxetic|aerogel|uranium|nitinol)/.test(s);
+  const shapeFamily = resolveShapeFamily(slug, name);
   if (/(wine-glass|gong|tam-tam|skillet|pan|tibetan-singing-bowl|tongue-drum)/.test(s)) {
-    return { category: 'everyday', isExotic };
+    return { category: 'everyday', shapeFamily, isExotic };
   }
-  if (/(flute|clarinet|oboe|bore)/.test(s)) return { category: 'winds', isExotic };
-  if (/(bell|marimba|bowl|glockenspiel|chime|drum)/.test(s)) return { category: 'percussion', isExotic };
-  return { category: 'strings', isExotic };
+  if (/(flute|clarinet|oboe|bore)/.test(s)) return { category: 'winds', shapeFamily, isExotic };
+  if (/(bell|marimba|bowl|glockenspiel|chime|drum)/.test(s)) return { category: 'percussion', shapeFamily, isExotic };
+  return { category: 'strings', shapeFamily, isExotic };
 }
 
 function createSliderField(
@@ -121,13 +247,14 @@ function createSliderField(
   format: (v: number) => string,
   onInput: (v: number) => void,
   onChange?: (v: number) => void,
-  opts?: { labelHtml?: boolean; tooltip?: string }
+  opts?: { labelHtml?: boolean; tooltip?: string; onGestureStart?: () => void; onGestureEnd?: () => void }
 ): {
   el: HTMLElement;
   setValue: (v: number) => void;
   setDefault: (v: number) => void;
   setLabel: (newLabel: string, asHtml?: boolean) => void;
   setTooltip: (tip: string) => void;
+  setDisabled: (disabled: boolean) => void;
 } {
   const wrap = document.createElement('div');
   wrap.className = 'ff-field';
@@ -196,9 +323,14 @@ function createSliderField(
     input.addEventListener('change', () => onChange(parseFloat(input.value)));
   }
 
-  // Shift+Drag fine adjustment (0.18x sensitivity)
+  // Gesture notifications + Shift+Drag fine adjustment (0.18x sensitivity)
   let fineState: { pointerId: number; startX: number; startVal: number; changed: boolean } | null = null;
+  let sliderGestureActive = false;
   input.addEventListener('pointerdown', (ev) => {
+    if (!sliderGestureActive) {
+      sliderGestureActive = true;
+      opts?.onGestureStart?.();
+    }
     if (!ev.shiftKey) return;
     ev.preventDefault();
     input.setPointerCapture(ev.pointerId);
@@ -213,6 +345,10 @@ function createSliderField(
     commitValue(snapped, false);
   });
   const endFine = (ev: PointerEvent) => {
+    if (sliderGestureActive) {
+      sliderGestureActive = false;
+      opts?.onGestureEnd?.();
+    }
     if (!fineState || ev.pointerId !== fineState.pointerId) return;
     const wasChanged = fineState.changed;
     fineState = null;
@@ -276,24 +412,251 @@ function createSliderField(
     setTooltip: (tip: string) => {
       wrap.title = tip;
       lbl.title = tip;
+    },
+    setDisabled: (disabled: boolean) => {
+      wrap.classList.toggle('is-disabled', disabled);
+      input.disabled = disabled;
+    }
+  };
+}
+
+function createKnobField(
+  label: string,
+  min: number,
+  max: number,
+  step: number,
+  value: number,
+  format: (v: number) => string,
+  onInput: (v: number) => void,
+  onChange?: (v: number) => void,
+  opts?: { tooltip?: string; onGestureStart?: () => void; onGestureEnd?: () => void }
+): {
+  el: HTMLElement;
+  setValue: (v: number) => void;
+  setDefault: (v: number) => void;
+  setLabel: (newLabel: string) => void;
+  setTooltip: (tip: string) => void;
+} {
+  const wrap = document.createElement('div');
+  wrap.className = 'ff-knob';
+  if (opts?.tooltip) wrap.title = opts.tooltip;
+
+  const dial = document.createElement('div');
+  dial.className = 'ff-knob-dial';
+  dial.tabIndex = 0;
+  dial.setAttribute('role', 'slider');
+  dial.setAttribute('aria-label', label);
+  dial.setAttribute('aria-valuemin', String(min));
+  dial.setAttribute('aria-valuemax', String(max));
+  dial.title = 'Drag up/down, scroll, or arrow keys · Double-click resets · Click value to type';
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 48 48');
+  svg.classList.add('ff-knob-svg');
+
+  const R = 17.5;
+  const CX = 24;
+  const CY = 24;
+  const START_DEG = 135;
+  const SWEEP_DEG = 270;
+
+  const arcPath = (degA: number, degB: number) => {
+    const a = (degA * Math.PI) / 180;
+    const b = (degB * Math.PI) / 180;
+    const x1 = CX + Math.cos(a) * R;
+    const y1 = CY + Math.sin(a) * R;
+    const x2 = CX + Math.cos(b) * R;
+    const y2 = CY + Math.sin(b) * R;
+    const large = Math.abs(degB - degA) > 180 ? 1 : 0;
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${R} ${R} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  };
+
+  const track = document.createElementNS(ns, 'path');
+  track.setAttribute('d', arcPath(START_DEG, START_DEG + SWEEP_DEG));
+  track.setAttribute('class', 'ff-knob-track');
+
+  const activeArc = document.createElementNS(ns, 'path');
+  activeArc.setAttribute('class', 'ff-knob-arc');
+
+  const cap = document.createElementNS(ns, 'circle');
+  cap.setAttribute('cx', String(CX));
+  cap.setAttribute('cy', String(CY));
+  cap.setAttribute('r', '11.5');
+  cap.setAttribute('class', 'ff-knob-cap');
+
+  const needle = document.createElementNS(ns, 'line');
+  needle.setAttribute('class', 'ff-knob-needle');
+
+  svg.append(track, activeArc, cap, needle);
+  dial.appendChild(svg);
+
+  const lbl = document.createElement('div');
+  lbl.className = 'ff-knob-label';
+  lbl.textContent = label;
+
+  const valEl = document.createElement('div');
+  valEl.className = 'ff-knob-value';
+
+  let curVal = value;
+  let defaultVal = value;
+
+  const render = (v: number) => {
+    const span = Math.max(max - min, 1e-9);
+    const norm = Math.max(0, Math.min(1, (v - min) / span));
+    const endDeg = START_DEG + norm * SWEEP_DEG;
+    if (norm < 0.005) {
+      activeArc.style.display = 'none';
+    } else {
+      activeArc.style.display = '';
+      activeArc.setAttribute('d', arcPath(START_DEG, endDeg));
+    }
+    const rad = (endDeg * Math.PI) / 180;
+    needle.setAttribute('x1', (CX + Math.cos(rad) * 3.5).toFixed(2));
+    needle.setAttribute('y1', (CY + Math.sin(rad) * 3.5).toFixed(2));
+    needle.setAttribute('x2', (CX + Math.cos(rad) * 10.5).toFixed(2));
+    needle.setAttribute('y2', (CY + Math.sin(rad) * 10.5).toFixed(2));
+    const formatted = format(v);
+    valEl.textContent = formatted;
+    dial.setAttribute('aria-valuenow', String(v));
+    dial.setAttribute('aria-valuetext', formatted);
+  };
+  render(curVal);
+
+  const commit = (next: number, fireChange: boolean) => {
+    const snapped = Math.round(Math.max(min, Math.min(max, next)) / step) * step;
+    curVal = Math.max(min, Math.min(max, Number(snapped.toFixed(6))));
+    render(curVal);
+    onInput(curVal);
+    if (fireChange && onChange) onChange(curVal);
+  };
+
+  dial.addEventListener('keydown', (ev) => {
+    const coarseMult = ev.shiftKey ? 10 : 1;
+    let handled = true;
+    let next = curVal;
+    if (ev.key === 'ArrowUp' || ev.key === 'ArrowRight') next = curVal + step * coarseMult;
+    else if (ev.key === 'ArrowDown' || ev.key === 'ArrowLeft') next = curVal - step * coarseMult;
+    else if (ev.key === 'PageUp') next = curVal + step * 10;
+    else if (ev.key === 'PageDown') next = curVal - step * 10;
+    else if (ev.key === 'Home') next = min;
+    else if (ev.key === 'End') next = max;
+    else handled = false;
+    if (!handled) return;
+    ev.preventDefault();
+    opts?.onGestureStart?.();
+    commit(next, true);
+    opts?.onGestureEnd?.();
+  });
+
+  valEl.addEventListener('click', () => {
+    if (valEl.querySelector('input')) return;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'ff-knob-input';
+    input.step = 'any';
+    input.value = String(curVal);
+    valEl.textContent = '';
+    valEl.appendChild(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const finish = (apply: boolean) => {
+      if (finished) return;
+      finished = true;
+      const parsed = Number(input.value);
+      valEl.innerHTML = '';
+      if (apply && Number.isFinite(parsed)) {
+        opts?.onGestureStart?.();
+        commit(parsed, true);
+        opts?.onGestureEnd?.();
+      } else {
+        render(curVal);
+      }
+    };
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(true);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => finish(true));
+  });
+
+  let drag: { pointerId: number; startY: number; startVal: number; changed: boolean } | null = null;
+  dial.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    dial.setPointerCapture(ev.pointerId);
+    drag = { pointerId: ev.pointerId, startY: ev.clientY, startVal: curVal, changed: false };
+    opts?.onGestureStart?.();
+  });
+  dial.addEventListener('pointermove', (ev) => {
+    if (!drag || drag.pointerId !== ev.pointerId) return;
+    const sens = ev.shiftKey ? 520 : 140;
+    const delta = ((drag.startY - ev.clientY) / sens) * (max - min);
+    drag.changed = true;
+    commit(drag.startVal + delta, false);
+  });
+  const endDrag = (ev: PointerEvent) => {
+    if (!drag || drag.pointerId !== ev.pointerId) return;
+    const changed = drag.changed;
+    drag = null;
+    try {
+      dial.releasePointerCapture(ev.pointerId);
+    } catch {
+      /* ignore */
+    }
+    opts?.onGestureEnd?.();
+    if (changed && onChange) onChange(curVal);
+  };
+  dial.addEventListener('pointerup', endDrag);
+  dial.addEventListener('pointercancel', endDrag);
+  dial.addEventListener('dblclick', () => commit(defaultVal, true));
+  dial.addEventListener(
+    'wheel',
+    (ev) => {
+      ev.preventDefault();
+      const mult = ev.shiftKey ? 1 : Math.max(1, Math.round((max - min) / step / 48));
+      commit(curVal - Math.sign(ev.deltaY) * step * mult, true);
+    },
+    { passive: false }
+  );
+
+  wrap.append(dial, lbl, valEl);
+  return {
+    el: wrap,
+    setValue: (v: number) => {
+      curVal = Math.max(min, Math.min(max, v));
+      render(curVal);
+    },
+    setDefault: (v: number) => {
+      defaultVal = v;
+    },
+    setLabel: (newLabel: string) => {
+      lbl.textContent = newLabel;
+      dial.setAttribute('aria-label', newLabel);
+    },
+    setTooltip: (tip: string) => {
+      wrap.title = tip;
+      lbl.title = tip;
     }
   };
 }
 
 async function bootstrap(): Promise<void> {
   let lang: Lang = getInitialLang();
-  let currentTheme: ThemeId = getInitialTheme();
-  applyTheme(currentTheme);
+  applyTheme('cyan');
 
   const urlTrialMode = isTrialMode();
   let licenseStatus: LicenseStatus | null = null;
-  let showTelemetryHud = true;
-  let showVirtualMics = true;
+  let showVirtualMics = false;
   try {
-    const st = localStorage.getItem('ff-show-telemetry');
-    if (st === '0') showTelemetryHud = false;
-    const sm = localStorage.getItem('ff-show-mics');
-    if (sm === '0') showVirtualMics = false;
+    const sm = localStorage.getItem('ff-show-mics-v2');
+    if (sm === '1') showVirtualMics = true;
   } catch {
     /* ignore */
   }
@@ -303,74 +666,64 @@ async function bootstrap(): Promise<void> {
     <div class="ff-shell" id="ff-shell">
       <header class="ff-topbar">
         <div class="ff-topbar-left">
-          <div class="ff-brand" title="Altview Audio — FormantForge">
+          <div class="ff-brand" title="Altview Audio - FormantForge">
             ${BRAND_ICON_SVG}
             ${BRAND_WORDMARK_SVG}
-          </div>
-
-          <div class="ff-mode-switch" role="tablist" aria-label="Workspace mode">
-            <button class="ff-mode-btn active" id="mode-lab-btn" type="button">Lab</button>
-            <button class="ff-mode-btn" id="mode-perform-btn" type="button">Perform</button>
-            <button class="ff-mode-btn" id="mode-workshop-btn" type="button">Workshop</button>
           </div>
         </div>
 
         <div class="ff-topbar-center">
-          <div class="ff-cat-strip" id="category-strip" role="tablist" aria-label="Instrument category"></div>
           <div class="ff-inst-nav" id="inst-nav">
             <button class="ff-btn ff-step-btn" id="prev-inst-btn" type="button" title="Previous Instrument">‹</button>
+            <div id="wb-capsule-host" style="display:flex; min-width:0; flex:1 1 auto;"></div>
             <select id="library-select" class="ff-library-sr" aria-label="Instrument selector" tabindex="-1" disabled>
               <option value="">Loading...</option>
             </select>
             <button class="ff-btn ff-step-btn" id="next-inst-btn" type="button" title="Next Instrument">›</button>
-            <button class="ff-btn ff-btn-circle ff-knead-btn" id="knead-btn" type="button" title="Knead in Workshop"></button>
           </div>
         </div>
 
         <div class="ff-header-right">
           <button class="ff-btn ff-btn-sm amber" id="trial-badge-btn" type="button" hidden>TRIAL</button>
-          <button class="ff-btn ff-btn-sm" id="ab-btn" type="button">A/B</button>
-          <button class="ff-btn ff-btn-sm" id="mutate-btn" type="button">Mutate</button>
-          <button class="ff-btn ff-btn-sm" id="save-ffinst-btn" type="button">Save</button>
+          <button class="ff-physics-badge" id="physics-mode-badge" type="button" hidden>Physics</button>
+          <div class="ff-seg-pill ff-ab-group" id="ab-group" role="group" aria-label="A/B Compare">
+            <button class="ff-seg-btn active" id="ab-slot-a" type="button">A</button>
+            <button class="ff-seg-btn" id="ab-slot-b" type="button">B</button>
+            <button class="ff-seg-btn ff-ab-copy-btn" id="ab-copy-btn" type="button">⧉</button>
+          </div>
+          <button class="ff-btn ff-btn-circle" id="save-ffinst-btn" type="button" aria-label="Save preset">${iconSvg('save-preset', 14)}</button>
+          <button class="ff-btn ff-btn-circle active" id="toggle-right-drawer-btn" type="button" aria-label="Toggle sound panel">${iconSvg('panel-right', 14)}</button>
           <button class="ff-btn ff-btn-sm amber" id="audio-unlock-btn" type="button" hidden>Enable Audio</button>
         </div>
       </header>
 
-      <aside class="ff-drawer ff-drawer-left" id="left-drawer"></aside>
-
       <main class="ff-viewport-stage" id="viewport-stage">
-        <button class="ff-edge-tab ff-edge-tab-left" id="edge-tab-left" type="button" aria-label="Toggle left panel">‹</button>
-        <button class="ff-edge-tab ff-edge-tab-right" id="edge-tab-right" type="button" aria-label="Toggle right panel">›</button>
+        <div class="ff-splitter ff-splitter-right" id="split-right" aria-hidden="true"></div>
+        <button class="ff-edge-tab ff-edge-tab-right" id="edge-tab-right" type="button" aria-label="Toggle sound panel">›</button>
 
         <div class="ff-hud-overlay" id="hud-overlay">
-          <div class="ff-hud-title" id="hud-preset-name">Grand Spruce Piano Soundboard</div>
-          <div class="ff-hud-mono" id="hud-stats"><span class="ff-math">f<sub>0</sub></span>: -- Hz</div>
-          <button class="ff-hud-verify-link" id="hud-verify-btn" type="button"></button>
+          <div class="ff-hud-title" id="hud-preset-name">Bronze Cathedral Bell</div>
+          <div class="ff-hud-meta" id="hud-fundamental" hidden></div>
         </div>
 
         <div class="ff-hud-actions">
           <div class="ff-solve-banner" id="solve-banner">Solving FEM...</div>
-          <button class="ff-btn ff-btn-circle" id="showcase-btn" type="button" title="Showcase"></button>
-          <button class="ff-btn ff-btn-circle" id="help-btn" type="button" title="Help">?</button>
-          <button class="ff-btn ff-btn-circle" id="settings-btn" type="button" title="Settings"></button>
+          <button class="ff-btn ff-btn-circle" id="showcase-btn" type="button" aria-label="Showcase"></button>
+          <button class="ff-btn ff-btn-circle" id="help-btn" type="button" aria-label="Tutorials">?</button>
+          <button class="ff-btn ff-btn-circle" id="settings-btn" type="button" aria-label="Settings"></button>
         </div>
         <div class="ff-viewport-dock" id="viewport-dock" aria-label="Viewport tools">
           <div class="ff-vp-group" role="group" aria-label="Render mode">
-            <button class="ff-vp-pill active" id="vp-vis-material" type="button">PBR</button>
-            <button class="ff-vp-pill" id="vp-vis-heatmap" type="button">Phase</button>
-            <button class="ff-vp-pill" id="vp-vis-chladni" type="button">Chladni</button>
-            <button class="ff-vp-pill" id="vp-vis-xray" type="button">Wire</button>
-          </div>
-          <span class="ff-vp-sep" aria-hidden="true"></span>
-          <div class="ff-vp-group" role="group" aria-label="Field overlay">
-            <button class="ff-vp-pill" id="vp-rad-btn" type="button">Rad</button>
-            <button class="ff-vp-pill" id="vp-mic-btn" type="button">Mics</button>
+            <button class="ff-vp-pill ff-vp-icon-pill active" id="vp-vis-material" type="button">${iconSvg('vis-pbr', 17)}</button>
+            <button class="ff-vp-pill ff-vp-icon-pill" id="vp-vis-heatmap" type="button">${iconSvg('vis-phase', 17)}</button>
+            <button class="ff-vp-pill ff-vp-icon-pill" id="vp-vis-chladni" type="button">${iconSvg('vis-chladni', 17)}</button>
+            <button class="ff-vp-pill ff-vp-icon-pill" id="vp-vis-xray" type="button">${iconSvg('vis-wire', 17)}</button>
           </div>
           <span class="ff-vp-sep" aria-hidden="true"></span>
           <div class="ff-vp-group" role="group" aria-label="Camera presets">
-            <button class="ff-vp-pill" id="vp-cam-iso" type="button">Iso</button>
-            <button class="ff-vp-pill" id="vp-cam-top" type="button">Top</button>
-            <button class="ff-vp-pill" id="vp-cam-side" type="button">Side</button>
+            <button class="ff-vp-pill ff-vp-icon-pill" id="vp-cam-iso" type="button">${iconSvg('cam-iso', 17)}</button>
+            <button class="ff-vp-pill ff-vp-icon-pill" id="vp-cam-top" type="button">${iconSvg('cam-top', 17)}</button>
+            <button class="ff-vp-pill ff-vp-icon-pill" id="vp-cam-side" type="button">${iconSvg('cam-side', 17)}</button>
           </div>
         </div>
         <div class="ff-drop-overlay" id="vp-drop-overlay" hidden>
@@ -387,11 +740,6 @@ async function bootstrap(): Promise<void> {
           <div class="ff-spectrum-head">
             <span id="mode-head-label">Modal Eigenfrequencies</span>
             <button class="ff-btn ff-btn-sm" id="all-modes-btn" type="button" style="display:none; padding:1px 7px; font-size:9.5px;">All Modes</button>
-            <div class="ff-spec-tabs" role="tablist" aria-label="Analyzer view">
-              <button class="ff-spec-tab active" id="spec-tab-modes" type="button">Modes</button>
-              <button class="ff-spec-tab" id="spec-tab-wave" type="button">Wave</button>
-              <button class="ff-spec-tab" id="spec-tab-both" type="button">Both</button>
-            </div>
             <span id="peak-db-label">Peak: -inf dB</span>
           </div>
           <canvas id="ff-spectrum-canvas"></canvas>
@@ -418,8 +766,7 @@ async function bootstrap(): Promise<void> {
 
       <div class="ff-footerbar">
         <div class="ff-footer-left">
-          <span class="ff-footer-brand" id="footer-brand">Altview Audio · FormantForge</span>
-          <span class="ff-footer-modes" id="footer-modes"></span>
+          <button type="button" class="ff-footer-brand-btn" id="footer-brand">Altview Audio · v${APP_VERSION}</button>
           <span class="ff-midi-status" id="midi-status" hidden></span>
         </div>
         <div class="ff-footer-right">
@@ -435,6 +782,7 @@ async function bootstrap(): Promise<void> {
           <label class="ff-footer-control" id="win-size-wrap" hidden>
             <span id="footer-win-lbl">Window</span>
             <select id="win-size-select" class="ff-footer-select" aria-label="Window Size">
+              <option value="860x580">860×580</option>
               <option value="940x600">940×600</option>
               <option value="1160x720" selected>1160×720</option>
               <option value="1400x840">1400×840</option>
@@ -453,47 +801,63 @@ async function bootstrap(): Promise<void> {
         <div class="ff-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
           <div class="ff-modal-head">
             <div style="display:flex; align-items:center; gap:8px;">
-              <button class="ff-btn ff-btn-sm" id="modal-back-btn" type="button">← Back</button>
+              <button class="ff-btn ff-btn-sm" id="modal-back-btn" type="button" hidden>← Back</button>
               <span class="ff-modal-title" id="modal-title">Modal</span>
             </div>
-            <button class="ff-btn ff-btn-circle" id="modal-close-btn" type="button" aria-label="Close">×</button>
+            <button class="ff-btn ff-btn-circle" id="modal-close-btn" type="button" aria-label="Close">${iconSvg('close', 14)}</button>
           </div>
           <div class="ff-modal-body" id="modal-body"></div>
           <div class="ff-modal-actions" id="modal-actions" hidden></div>
         </div>
       </div>
+      <div class="ff-toast" id="ff-toast" role="status" aria-live="polite" hidden></div>
     </div>
   `;
 
   const shellEl = document.getElementById('ff-shell')!;
+  const toastEl = document.getElementById('ff-toast')!;
+  let toastHideTimer: number | null = null;
+  let toastRemoveTimer: number | null = null;
+  const showToast = (message: string, tone: 'info' | 'error' = 'info', durationMs = 2800) => {
+    if (toastHideTimer !== null) window.clearTimeout(toastHideTimer);
+    if (toastRemoveTimer !== null) window.clearTimeout(toastRemoveTimer);
+    toastEl.textContent = message;
+    toastEl.classList.toggle('error', tone === 'error');
+    toastEl.hidden = false;
+    window.requestAnimationFrame(() => toastEl.classList.add('visible'));
+    toastHideTimer = window.setTimeout(() => {
+      toastEl.classList.remove('visible');
+      toastRemoveTimer = window.setTimeout(() => {
+        toastEl.hidden = true;
+      }, 180);
+    }, durationMs);
+  };
   const viewportEl = document.getElementById('viewport-stage')!;
-  const leftDrawer = document.getElementById('left-drawer')!;
   const rightDrawer = document.getElementById('right-drawer')!;
   const solveBanner = document.getElementById('solve-banner')!;
   const hudOverlay = document.getElementById('hud-overlay')!;
   const hudName = document.getElementById('hud-preset-name')!;
-  const hudStats = document.getElementById('hud-stats')!;
-  const hudVerifyBtn = document.getElementById('hud-verify-btn') as HTMLButtonElement;
-  const footerModes = document.getElementById('footer-modes')!;
+  const hudFundamental = document.getElementById('hud-fundamental')!;
   const peakLabel = document.getElementById('peak-db-label')!;
   const audioBtn = document.getElementById('audio-unlock-btn')!;
   const saveBtn = document.getElementById('save-ffinst-btn')!;
-  const abBtn = document.getElementById('ab-btn')!;
-  const mutateBtn = document.getElementById('mutate-btn')!;
+  const toggleRightBtn = document.getElementById('toggle-right-drawer-btn')!;
+  const physicsBadgeBtn = document.getElementById('physics-mode-badge') as HTMLButtonElement;
+  const abSlotABtn = document.getElementById('ab-slot-a') as HTMLButtonElement;
+  const abSlotBBtn = document.getElementById('ab-slot-b') as HTMLButtonElement;
+  const abCopyBtn = document.getElementById('ab-copy-btn') as HTMLButtonElement;
   const prevInstBtn = document.getElementById('prev-inst-btn')!;
   const nextInstBtn = document.getElementById('next-inst-btn')!;
   const auditionBtn = document.getElementById('audition-btn')!;
   const showcaseBtn = document.getElementById('showcase-btn')!;
   const showcaseExitBtn = document.getElementById('showcase-exit-btn')!;
-  const specTabModes = document.getElementById('spec-tab-modes')!;
-  const specTabWave = document.getElementById('spec-tab-wave')!;
-  const specTabBoth = document.getElementById('spec-tab-both')!;
   const trialBadgeBtn = document.getElementById('trial-badge-btn')!;
   const helpBtn = document.getElementById('help-btn')!;
   const settingsBtn = document.getElementById('settings-btn')!;
-  const categoryStrip = document.getElementById('category-strip')!;
-  const instNavEl = document.getElementById('inst-nav')!;
+  const wbCapsuleHost = document.getElementById('wb-capsule-host')!;
+  const footerBrandBtn = document.getElementById('footer-brand')!;
   const librarySel = document.getElementById('library-select') as HTMLSelectElement;
+  const uiScaleSel = document.getElementById('ui-scale-select') as HTMLSelectElement;
 
   const modalBackdrop = document.getElementById('modal-backdrop')!;
   const modalTitle = document.getElementById('modal-title')!;
@@ -511,8 +875,6 @@ async function bootstrap(): Promise<void> {
     urlTrialMode || (hostPlatform !== 'ios' && Boolean(licenseStatus?.required && !licenseStatus.licensed));
 
   viewport.setShowMics(showVirtualMics);
-  hudStats.hidden = !showTelemetryHud;
-  hudVerifyBtn.hidden = !showTelemetryHud;
 
   trialBadgeBtn.hidden = !isTrialLocked();
   if (bridge.backendKind === 'browser-wasm') {
@@ -525,8 +887,6 @@ async function bootstrap(): Promise<void> {
     chladni: document.getElementById('vp-vis-chladni') as HTMLButtonElement,
     xray: document.getElementById('vp-vis-xray') as HTMLButtonElement
   };
-  const vpRadBtn = document.getElementById('vp-rad-btn') as HTMLButtonElement;
-  const vpMicBtn = document.getElementById('vp-mic-btn') as HTMLButtonElement;
   const vpCamBtns: Record<CameraPreset, HTMLButtonElement> = {
     iso: document.getElementById('vp-cam-iso') as HTMLButtonElement,
     top: document.getElementById('vp-cam-top') as HTMLButtonElement,
@@ -543,31 +903,28 @@ async function bootstrap(): Promise<void> {
     vpVisBtns[mode].addEventListener('click', () => applyVisMode(mode));
   });
 
-  let radLobeOn = false;
-  vpRadBtn.addEventListener('click', () => {
-    radLobeOn = !radLobeOn;
-    vpRadBtn.classList.toggle('active', radLobeOn);
-    viewport.setShowRadiation(radLobeOn);
-  });
-
   const syncMicVisibility = (visible: boolean) => {
     showVirtualMics = visible;
     viewport.setShowMics(visible);
-    vpMicBtn.classList.toggle('active', visible);
     try {
-      localStorage.setItem('ff-show-mics', visible ? '1' : '0');
+      localStorage.setItem('ff-show-mics-v2', visible ? '1' : '0');
     } catch {
       /* ignore */
     }
   };
   syncMicVisibility(showVirtualMics);
-  vpMicBtn.addEventListener('click', () => syncMicVisibility(!showVirtualMics));
 
   (Object.keys(vpCamBtns) as CameraPreset[]).forEach((preset) => {
     vpCamBtns[preset].addEventListener('click', () => {
       viewport.setCameraPreset(preset);
     });
   });
+  const syncActiveCamPreset = (preset: CameraPreset | null) => {
+    (Object.keys(vpCamBtns) as CameraPreset[]).forEach((k) => {
+      vpCamBtns[k].classList.toggle('active', k === preset);
+    });
+  };
+  viewport.onCameraPresetChange?.((preset) => syncActiveCamPreset(preset));
 
   let showcaseMode = false;
   showcaseBtn.innerHTML = iconSvg('maximize', 14);
@@ -581,19 +938,23 @@ async function bootstrap(): Promise<void> {
   showcaseBtn.addEventListener('click', () => setShowcaseMode(true));
   showcaseExitBtn.addEventListener('click', () => setShowcaseMode(false));
 
-  const abxController = new AbxTestController();
-  let activeModalKind: 'settings' | 'help' | 'save' | 'trial' | 'verify' | null = null;
+  const tutorialModal = new TutorialModalController();
+  let activeModalKind: 'settings' | 'help' | 'save' | 'trial' | null = null;
+  let modalBackHandler: (() => void) | null = null;
   const closeModal = () => {
-    if (activeModalKind === 'verify') {
-      abxController.stopAudio();
-    }
+    tutorialModal.stopAnim();
     activeModalKind = null;
+    modalBackHandler = null;
+    modalBackBtn.hidden = true;
     modalBackdrop.hidden = true;
     modalBody.innerHTML = '';
     modalActions.innerHTML = '';
     modalActions.hidden = true;
   };
-  modalBackBtn.addEventListener('click', closeModal);
+  modalBackBtn.addEventListener('click', () => {
+    if (modalBackHandler) modalBackHandler();
+    else closeModal();
+  });
   modalCloseBtn.addEventListener('click', closeModal);
   modalBackdrop.addEventListener('click', (ev) => {
     if (ev.target === modalBackdrop) closeModal();
@@ -605,16 +966,83 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Edge slide handles & Lab/Perform/Workshop state
-  const labBtn = document.getElementById('mode-lab-btn')!;
-  const performBtn = document.getElementById('mode-perform-btn')!;
-  const workshopBtn = document.getElementById('mode-workshop-btn')!;
-  const kneadBtn = document.getElementById('knead-btn') as HTMLButtonElement;
-  kneadBtn.innerHTML = iconSvg('workshop', 14);
-  const edgeLeftBtn = document.getElementById('edge-tab-left')!;
+  // Right edge slide handle & draggable splitter (single-drawer 2-column stage)
   const edgeRightBtn = document.getElementById('edge-tab-right')!;
+  const splitRightEl = document.getElementById('split-right')!;
 
-  let workspaceMode: 'lab' | 'perform' | 'workshop' = 'lab';
+  const DEFAULT_RIGHT_W = 276;
+  const clampRightW = (w: number) => Math.max(220, Math.min(440, Math.round(w)));
+  let rightPanelW = DEFAULT_RIGHT_W;
+  try {
+    const sr = Number(localStorage.getItem('ff-right-w'));
+    if (Number.isFinite(sr) && sr >= 220) rightPanelW = clampRightW(sr);
+  } catch {
+    /* ignore */
+  }
+  const applyDrawerWidths = (rw: number) => {
+    rightPanelW = clampRightW(rw);
+    const scale = parseFloat(uiScaleSel.value) || 1;
+    const scaledRight = Math.round(rightPanelW * scale);
+    const shellW = shellEl.clientWidth;
+    const minStageW = 400;
+    const rightShowing = !shellEl.classList.contains('hide-right') && !shellEl.classList.contains('is-compact');
+    let outRight = scaledRight;
+    if (shellW > 0 && rightShowing && scaledRight > Math.max(0, shellW - minStageW)) {
+      outRight = Math.max(185, Math.floor(Math.max(0, shellW - minStageW)));
+    }
+    shellEl.style.setProperty('--right-drawer-w', `${outRight}px`);
+  };
+  applyDrawerWidths(rightPanelW);
+  let drawerResizeTimer: number | null = null;
+  window.addEventListener('resize', () => {
+    if (drawerResizeTimer !== null) window.clearTimeout(drawerResizeTimer);
+    drawerResizeTimer = window.setTimeout(() => applyDrawerWidths(rightPanelW), 40);
+  });
+
+  {
+    let drag: { pointerId: number; startX: number; startW: number } | null = null;
+    splitRightEl.addEventListener('pointerdown', (ev) => {
+      if (shellEl.classList.contains('is-compact')) return;
+      ev.preventDefault();
+      splitRightEl.setPointerCapture(ev.pointerId);
+      shellEl.classList.add('is-resizing');
+      drag = { pointerId: ev.pointerId, startX: ev.clientX, startW: rightPanelW };
+    });
+    splitRightEl.addEventListener('pointermove', (ev) => {
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+      const dx = ev.clientX - drag.startX;
+      applyDrawerWidths(drag.startW - dx);
+    });
+    const endDrag = (ev: PointerEvent) => {
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+      drag = null;
+      shellEl.classList.remove('is-resizing');
+      try {
+        splitRightEl.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+      try {
+        localStorage.setItem('ff-right-w', String(rightPanelW));
+      } catch {
+        /* ignore */
+      }
+      window.dispatchEvent(new Event('resize'));
+    };
+    splitRightEl.addEventListener('pointerup', endDrag);
+    splitRightEl.addEventListener('pointercancel', endDrag);
+    splitRightEl.addEventListener('dblclick', () => {
+      applyDrawerWidths(DEFAULT_RIGHT_W);
+      try {
+        localStorage.setItem('ff-right-w', String(rightPanelW));
+      } catch {
+        /* ignore */
+      }
+      window.dispatchEvent(new Event('resize'));
+    });
+  }
+
+  let workspaceMode: 'studio' | 'workshop' = 'studio';
   let lastAppliedBundle: SolvedMeshBundle | null = null;
   let lastCommittedFreqs: Float32Array | null = null;
   let workshopStrikeVertex = -1;
@@ -654,11 +1082,6 @@ async function bootstrap(): Promise<void> {
 
   const syncDrawerVisibilityForWorkspace = () => {
     const isWs = workspaceMode === 'workshop';
-    Array.from(leftDrawer.children).forEach((el) => {
-      const htmlEl = el as HTMLElement;
-      if (htmlEl === workshopPanel.leftRoot) htmlEl.hidden = !isWs;
-      else htmlEl.hidden = isWs;
-    });
     Array.from(rightDrawer.children).forEach((el) => {
       const htmlEl = el as HTMLElement;
       if (htmlEl === workshopPanel.rightRoot) htmlEl.hidden = !isWs;
@@ -669,13 +1092,10 @@ async function bootstrap(): Promise<void> {
   };
 
   const syncDrawerButtons = () => {
-    const leftHidden = shellEl.classList.contains('hide-left') || shellEl.classList.contains('perform-mode');
     const rightHidden = shellEl.classList.contains('hide-right');
-    edgeLeftBtn.textContent = leftHidden ? '›' : '‹';
     edgeRightBtn.textContent = rightHidden ? '‹' : '›';
-    labBtn.classList.toggle('active', workspaceMode === 'lab' && !leftHidden);
-    performBtn.classList.toggle('active', workspaceMode === 'perform' || (workspaceMode === 'lab' && leftHidden));
-    workshopBtn.classList.toggle('active', workspaceMode === 'workshop');
+    toggleRightBtn.classList.toggle('active', !rightHidden);
+    toggleRightBtn.setAttribute('aria-pressed', String(!rightHidden));
   };
 
   // Defer full Workshop controller wiring until activeSpec & syncAllControls exist below
@@ -687,7 +1107,7 @@ async function bootstrap(): Promise<void> {
   let onWsAutoToggle: (on: boolean) => void = () => {};
   let onWsAutoInterval: (sec: number) => void = () => {};
   let onEnterWorkshop: () => void = () => {};
-  let onExitWorkshop: (target: 'lab' | 'perform') => void = () => {};
+  let onExitWorkshop: () => void = () => {};
 
   const workshopPanel = new WorkshopPanel(lang, {
     onToolChange: (tool, sigma) => onWsToolChange(tool, sigma),
@@ -702,63 +1122,38 @@ async function bootstrap(): Promise<void> {
   workshopPanel.leftRoot.hidden = true;
   workshopPanel.rightRoot.hidden = true;
   workshopPanel.hudBar.hidden = true;
-  leftDrawer.appendChild(workshopPanel.leftRoot);
   rightDrawer.appendChild(workshopPanel.rightRoot);
   viewportEl.appendChild(workshopPanel.hudBar);
 
-  // Compact (phone) layout: drawers become slide-over sheets above the 3D stage,
-  // only one open at a time. Desktop/iPad keep the side-by-side columns.
+  // Compact (phone) layout: right drawer becomes a slide-over sheet above the 3D stage.
   const compactMql = window.matchMedia('(max-width: 760px), (max-height: 500px)');
   const isCompact = () => shellEl.classList.contains('is-compact');
-  const leftOpen = () => !shellEl.classList.contains('hide-left') && !shellEl.classList.contains('perform-mode');
   const rightOpen = () => !shellEl.classList.contains('hide-right');
-  const openLeft = () => {
-    shellEl.classList.remove('perform-mode', 'hide-left');
-    if (isCompact()) shellEl.classList.add('hide-right');
-  };
   const openRight = () => {
     shellEl.classList.remove('hide-right');
-    if (isCompact()) shellEl.classList.add('hide-left');
   };
   const closeSheets = () => {
-    shellEl.classList.add('hide-left', 'hide-right');
+    shellEl.classList.add('hide-right');
     syncDrawerButtons();
   };
 
-  edgeLeftBtn.addEventListener('click', () => {
-    if (leftOpen()) shellEl.classList.add('hide-left');
-    else openLeft();
-    syncDrawerButtons();
-  });
-  edgeRightBtn.addEventListener('click', () => {
+  const toggleRightDrawer = () => {
     if (rightOpen()) shellEl.classList.add('hide-right');
     else openRight();
     syncDrawerButtons();
-  });
-  labBtn.addEventListener('click', () => {
-    if (workspaceMode === 'workshop') onExitWorkshop('lab');
-    else workspaceMode = 'lab';
-    openLeft();
-    if (!isCompact()) shellEl.classList.remove('hide-right');
-    syncDrawerButtons();
-  });
-  performBtn.addEventListener('click', () => {
-    if (workspaceMode === 'workshop') onExitWorkshop('perform');
-    else workspaceMode = 'perform';
-    shellEl.classList.add('perform-mode');
-    if (isCompact()) shellEl.classList.add('hide-right');
-    syncDrawerButtons();
-  });
-  workshopBtn.addEventListener('click', () => onEnterWorkshop());
-  kneadBtn.addEventListener('click', () => onEnterWorkshop());
+    applyDrawerWidths(rightPanelW);
+    window.dispatchEvent(new Event('resize'));
+  };
+  edgeRightBtn.addEventListener('click', toggleRightDrawer);
+  toggleRightBtn.addEventListener('click', toggleRightDrawer);
 
   // Tapping the dimmed stage behind an open sheet closes it instead of striking the instrument.
   viewportEl.addEventListener(
     'pointerdown',
     (ev) => {
-      if (!isCompact() || (!leftOpen() && !rightOpen())) return;
+      if (!isCompact() || !rightOpen()) return;
       const target = ev.target as HTMLElement;
-      if (target.closest('.ff-edge-tab, .ff-hud-actions, .ff-hud-verify-link')) return;
+      if (target.closest('.ff-edge-tab, .ff-hud-actions')) return;
       ev.preventDefault();
       ev.stopPropagation();
       closeSheets();
@@ -768,12 +1163,7 @@ async function bootstrap(): Promise<void> {
 
   const applyCompact = (compact: boolean) => {
     shellEl.classList.toggle('is-compact', compact);
-    if (compact) {
-      // Start with the instrument visible; panels open on demand.
-      shellEl.classList.add('perform-mode', 'hide-right');
-    } else {
-      shellEl.classList.remove('perform-mode', 'hide-left', 'hide-right');
-    }
+    shellEl.classList.toggle('hide-right', compact);
     keyboard.setCompact(compact);
     syncDrawerButtons();
   };
@@ -800,16 +1190,6 @@ async function bootstrap(): Promise<void> {
   });
   allModesBtn.addEventListener('click', () => spectrum.selectMode(null));
 
-  const setSpectrumView = (m: SpectrumViewMode) => {
-    spectrum.setViewMode(m);
-    specTabModes.classList.toggle('active', m === 'modes');
-    specTabWave.classList.toggle('active', m === 'wave');
-    specTabBoth.classList.toggle('active', m === 'both');
-  };
-  specTabModes.addEventListener('click', () => setSpectrumView('modes'));
-  specTabWave.addEventListener('click', () => setSpectrumView('wave'));
-  specTabBoth.addEventListener('click', () => setSpectrumView('both'));
-
   const keyboard = new PianoKeyboard(document.getElementById('kb-keys')!, {
     onNoteOn: (note, vel) => {
       viewport.triggerExciterStrike();
@@ -826,9 +1206,8 @@ async function bootstrap(): Promise<void> {
   let activeSynth: SynthParamsJson;
   let customMeshCache: { bytes: Uint8Array; filename: string } | null = null;
   let solveDebounceTimer: number | null = null;
-  let activeCategory: InstrumentCategory = 'all';
   let unifiedCatalog: UnifiedInstrumentEntry[] = [];
-  let selectedInstrumentKey = 'grand-spruce-piano';
+  let selectedInstrumentKey = 'bronze-cathedral-bell';
 
   const setAudioUnlockedState = (ok: boolean) => {
     if (ok && bridge.backendKind === 'browser-wasm') {
@@ -868,12 +1247,24 @@ async function bootstrap(): Promise<void> {
     peakLabel.textContent = `${t('peakLabel', lang)}: ${lastPeakDbText}`;
   });
 
-  const syncVerificationHud = () => {
-    if (!activeSpec) return;
-    const vs = describeVerificationStatus(activeSpec, customMeshCache !== null, lang);
-    hudVerifyBtn.textContent = vs.hudLine;
-    hudVerifyBtn.title = `${vs.scopeNote} — ${t('verifyTooltip', lang)}`;
-    hudVerifyBtn.hidden = !showTelemetryHud;
+  const formatFundamentalMeta = (bundle: SolvedMeshBundle): string => {
+    const femCount = Math.min(bundle.femModeCount || bundle.modeFreqs.length, bundle.modeFreqs.length);
+    let f0 = 0;
+    for (let i = 0; i < femCount; i++) {
+      const f = bundle.modeFreqs[i];
+      if (Number.isFinite(f) && f >= 22 && (f0 === 0 || f < f0)) f0 = f;
+    }
+    if (f0 < 22 && Number.isFinite(bundle.meanFreqHz) && bundle.meanFreqHz >= 22) {
+      f0 = bundle.meanFreqHz;
+    }
+    if (f0 < 22) return '';
+    const midiFloat = 69 + 12 * Math.log2(f0 / 440);
+    const midiNearest = Math.round(midiFloat);
+    const cents = Math.round((midiFloat - midiNearest) * 100);
+    const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const noteName = `${noteNames[((midiNearest % 12) + 12) % 12]}${Math.floor(midiNearest / 12) - 1}`;
+    const centStr = cents === 0 ? '0¢' : (cents > 0 ? `+${cents}¢` : `${cents}¢`);
+    return `f₀ ${f0.toFixed(1)} Hz · ${noteName} ${centStr}`;
   };
 
   let hudFlashTimer: number | null = null;
@@ -885,24 +1276,26 @@ async function bootstrap(): Promise<void> {
       slowSolveTimer = null;
     }
     if (bundle.error) {
-      hudStats.textContent = bundle.error;
+      console.warn('FEM solve error:', bundle.error);
+      showToast(`${t('toastSolveError', lang)}: ${bundle.error}`, 'error', 3600);
       return;
     }
     lastAppliedBundle = bundle;
     viewport.setMeshBundle(bundle, {
       thicknessM: activeSpec.thicknessM,
-      ribHeightM: activeSpec.ribHeightM
+      ribHeightM: activeSpec.ribHeightM,
+      bodyType: activeSpec.bodyType,
+      boundary: activeSpec.boundary
     });
     viewport.setBridgeUv(activeSpec.bridgeU, activeSpec.bridgeV, activeSpec.stringsEnabled);
     viewport.setMicConfig(activeSpec.micDistanceRatio ?? 1.0, activeSpec.micAngleDeg ?? 35.0, activeSpec.micHeightRatio ?? 0.75);
     spectrum.setGhostFrequencies(workspaceMode === 'workshop' ? lastCommittedFreqs : null);
     spectrum.setModeFrequencies(bundle.modeFreqs);
-    const f0 = bundle.modeFreqs.length > 0 ? bundle.modeFreqs[0].toFixed(1) : '--';
-    const helm = bundle.helmholtzFreqHz > 1 ? ` · Air ${bundle.helmholtzFreqHz.toFixed(0)} Hz` : '';
-    hudName.textContent = label;
-    hudStats.innerHTML = `<span class="ff-math">f<sub>0</sub></span>: ${f0} Hz · FEM ${bundle.femModeCount} + Tail ${bundle.tailModeCount}${helm}`;
-    syncVerificationHud();
-    footerModes.textContent = `${bundle.modeFreqs.length} modes`;
+    activeSpec.presetName = label;
+    hudName.textContent = getLocalizedPresetName(selectedInstrumentKey, label, lang);
+    const f0Meta = formatFundamentalMeta(bundle);
+    hudFundamental.textContent = f0Meta;
+    hudFundamental.hidden = !f0Meta;
     hudOverlay.classList.add('fem-flash');
     if (hudFlashTimer !== null) window.clearTimeout(hudFlashTimer);
     hudFlashTimer = window.setTimeout(() => hudOverlay.classList.remove('fem-flash'), 450);
@@ -914,11 +1307,23 @@ async function bootstrap(): Promise<void> {
     const seq = ++femSolveSeq;
     if (solveDebounceTimer !== null) window.clearTimeout(solveDebounceTimer);
     solveDebounceTimer = window.setTimeout(async () => {
-      const bundle = customMeshCache
-        ? await bridge.solveCustomMesh(customMeshCache.bytes, customMeshCache.filename, activeSpec)
-        : await bridge.solveSpec(activeSpec);
-      if (seq !== femSolveSeq) return;
-      applySolvedBundle(bundle, label || hudName.textContent || 'Custom Acoustic Assembly');
+      try {
+        const bundle = customMeshCache
+          ? await bridge.solveCustomMesh(customMeshCache.bytes, customMeshCache.filename, activeSpec)
+          : await bridge.solveSpec(activeSpec);
+        if (seq !== femSolveSeq) return;
+        applySolvedBundle(bundle, label || hudName.textContent || 'Custom Acoustic Assembly');
+      } catch (err) {
+        if (seq === femSolveSeq) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error('FEM solve threw:', err);
+          showToast(`${t('toastSolveError', lang)}: ${msg}`, 'error', 3600);
+        }
+      } finally {
+        if (seq === femSolveSeq) {
+          solveBanner.classList.remove('visible');
+        }
+      }
     }, 35);
   };
 
@@ -970,9 +1375,9 @@ async function bootstrap(): Promise<void> {
   });
 
   // UI Scale & Window Size in Footer
-  const uiScaleSel = document.getElementById('ui-scale-select') as HTMLSelectElement;
   uiScaleSel.addEventListener('change', () => {
-    (document.documentElement.style as unknown as { zoom: string }).zoom = uiScaleSel.value;
+    document.documentElement.style.setProperty('--ui-scale', uiScaleSel.value);
+    applyDrawerWidths(rightPanelW);
     window.dispatchEvent(new Event('resize'));
     uiScaleSel.blur();
   });
@@ -995,8 +1400,9 @@ async function bootstrap(): Promise<void> {
   trialBadgeBtn.hidden = !isTrialLocked();
   if (initData.audioReady) setAudioUnlockedState(true);
 
-  activeSpec = { ...presets[0].spec };
-  activeSynth = { ...presets[0].synth };
+  const initPreset = presets[1] ?? presets[0];
+  activeSpec = { ...initPreset.spec };
+  activeSynth = { ...initPreset.synth };
 
   const makeSelect = (label: string, items: { value: number; labelEn: string; labelJa: string }[], initial: number, onChange: (v: number) => void) => {
     const field = document.createElement('div');
@@ -1043,23 +1449,34 @@ async function bootstrap(): Promise<void> {
     return { el: lbl, cb, setLabel: (s: string) => { span.textContent = s; } };
   };
 
-  const makeAccordionSection = (parent: HTMLElement, title: string, collapsed = false) => {
+  const makeAccordionSection = (parent: HTMLElement, title: string, collapsed = false, badgeText?: string) => {
     const head = document.createElement('button');
     head.type = 'button';
     head.className = `ff-section-head${collapsed ? ' collapsed' : ''}`;
+    head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const titleWrap = document.createElement('span');
+    titleWrap.className = 'ff-section-title-wrap';
     const labelSpan = document.createElement('span');
     labelSpan.textContent = title;
+    const badgeSpan = document.createElement('span');
+    badgeSpan.className = 'ff-section-badge';
+    if (badgeText) badgeSpan.textContent = badgeText;
+    else badgeSpan.hidden = true;
+    titleWrap.append(labelSpan, badgeSpan);
     const chev = document.createElement('span');
     chev.className = 'ff-section-chev';
     chev.textContent = '▾';
-    head.append(labelSpan, chev);
+    head.append(titleWrap, chev);
 
     const body = document.createElement('div');
     body.className = `ff-section-body${collapsed ? ' collapsed' : ''}`;
+    const setOpen = (open: boolean) => {
+      head.classList.toggle('collapsed', !open);
+      body.classList.toggle('collapsed', !open);
+      head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
     head.addEventListener('click', () => {
-      const next = !head.classList.contains('collapsed');
-      head.classList.toggle('collapsed', next);
-      body.classList.toggle('collapsed', next);
+      setOpen(head.classList.contains('collapsed'));
     });
     parent.append(head, body);
     return {
@@ -1067,96 +1484,217 @@ async function bootstrap(): Promise<void> {
       body,
       setTitle: (s: string) => {
         labelSpan.textContent = s;
-      }
+      },
+      setBadge: (text: string, on: boolean) => {
+        badgeSpan.hidden = !text;
+        badgeSpan.textContent = text;
+        badgeSpan.classList.toggle('on', on);
+      },
+      setOpen
     };
   };
 
-  // Left Drawer Sections
-  const secStruct = makeAccordionSection(leftDrawer, t('secStructure', lang));
+  // Workbench Popover host & deferred handlers (avoids TDZ while mounting dimension/material controls)
+  let handleSelectShape: (bodyTypeVal: number) => void = () => {};
+  let handleSelectMaterial: (matId: number) => void = () => {};
+  let handleSelectPresetKey: (key: string) => void = () => {};
+  let handleImportMeshClick: () => void = () => {};
 
-  const bodySel = makeSelect(t('lblGeometry', lang), BODY_TYPES, activeSpec.bodyType, (v) => {
+  const presetBrowser = new PresetBrowser(wbCapsuleHost, document.body, {
+    onSelect: (key) => handleSelectPresetKey(key),
+    onSelectShape: (bt) => handleSelectShape(bt),
+    onSelectMaterial: (mid) => handleSelectMaterial(mid),
+    onImportMesh: () => handleImportMeshClick()
+  });
+  presetBrowser.setShapeOptions(BODY_TYPES);
+  presetBrowser.setMaterialOptions(
+    MATERIALS.map((m) => ({
+      value: m.value,
+      labelEn: m.labelEn,
+      labelJa: m.labelJa,
+      descEn: m.descEn,
+      descJa: m.descJa,
+      swatch: getMaterialSwatchColor(m.value),
+      group: m.group,
+      speedMs: Math.sqrt((m.E * 1e9) / Math.max(m.rho, 1))
+    }))
+  );
+
+  const getBodyShapeLabel = (bodyTypeVal: number): string => {
+    const found = BODY_TYPES.find((b) => b.value === bodyTypeVal);
+    const hiddenFound = HIDDEN_BODY_TYPES[bodyTypeVal];
+    if (found) return lang === 'ja' ? found.labelJa : found.labelEn;
+    if (hiddenFound) return lang === 'ja' ? hiddenFound.labelJa : hiddenFound.labelEn;
+    return lang === 'ja' ? 'カスタム物体' : 'Custom Object';
+  };
+
+  const buildCustomTitle = (): string => {
+    const shapeLabel = customMeshCache ? customMeshCache.filename : getBodyShapeLabel(activeSpec.bodyType);
+    const mat = MATERIALS.find((m) => m.value === activeSpec.materialId);
+    const matRaw = mat ? (lang === 'ja' ? mat.labelJa : mat.labelEn) : '';
+    const matShort = matRaw.replace(/\s*\([^)]*\)\s*/g, '').trim();
+    return matShort ? `${matShort} (${shapeLabel})` : shapeLabel;
+  };
+
+  handleSelectShape = (v: number) => {
     customMeshCache = null;
     if (v !== 10) delete activeSpec.lathe;
     if (v !== 9) delete activeSpec.outline;
     activeSpec.bodyType = v;
-    if (v === 0 && (activeSpec.lengthM < 0.80 || activeSpec.cavityEnabled)) {
+
+    // Reset virtual strings OFF whenever switching object shape so the 3D body is heard directly.
+    activeSpec.stringsEnabled = false;
+    activeSynth.stringMix = 0.0;
+
+    if (v === 1) {
+      activeSpec.boundary = 4;
+      activeSpec.lengthM = 0.26;
+      activeSpec.widthM = 0.28;
+      activeSpec.thicknessM = 0.008;
+      activeSpec.archHeightM = 0.0;
+      activeSpec.undercutDepth = 0.35;
+      activeSpec.waistCurve = 0.35;
+      activeSpec.cavityEnabled = true;
+      activeSpec.soundholeRadiusM = 0.08;
+      activeSpec.ribCount = 0;
+      activeSynth.excitation = 0;
+      activeSynth.dampingScale = 0.65;
+    } else if (v === 2) {
+      activeSpec.boundary = 3;
+      activeSpec.lengthM = 0.34;
+      activeSpec.widthM = 0.058;
+      activeSpec.thicknessM = 0.018;
+      activeSpec.archHeightM = 0.0;
+      activeSpec.undercutDepth = 0.45;
+      activeSpec.cavityEnabled = false;
+      activeSpec.ribCount = 0;
+      activeSynth.excitation = 0;
+      activeSynth.dampingScale = 0.80;
+    } else if (v === 3) {
+      activeSpec.boundary = 2;
+      activeSpec.lengthM = 0.38;
+      activeSpec.widthM = 0.30;
+      activeSpec.thicknessM = 0.005;
+      activeSpec.archHeightM = 0.004;
+      activeSpec.waistCurve = 0.0;
+      activeSpec.cavityEnabled = false;
+      activeSpec.ribCount = 0;
+      activeSynth.excitation = 0;
+      activeSynth.dampingScale = 0.80;
+    } else if (v === 4) {
+      activeSpec.boundary = 0;
+      activeSpec.lengthM = 0.46;
+      activeSpec.widthM = 0.31;
+      activeSpec.thicknessM = 0.008;
+      activeSpec.archHeightM = 0.003;
+      activeSpec.waistCurve = 0.0;
+      activeSpec.cavityEnabled = true;
+      activeSpec.soundholeRadiusM = 0.055;
+      activeSpec.ribCount = 2;
+      activeSynth.excitation = 0;
+      activeSynth.dampingScale = 0.85;
+    } else if (v === 6) {
+      activeSpec.boundary = 2;
+      activeSpec.lengthM = 0.56;
+      activeSpec.widthM = 0.036;
+      activeSpec.thicknessM = 0.003;
+      activeSpec.cavityEnabled = true;
+      activeSpec.soundholeRadiusM = 0.014;
+      activeSpec.ribCount = 0;
+      activeSynth.excitation = 0;
+      activeSynth.dampingScale = 0.72;
+    } else if (v === 7) {
+      activeSpec.boundary = 0;
+      activeSpec.lengthM = 0.50;
+      activeSpec.widthM = 0.40;
+      activeSpec.thicknessM = 0.0035;
+      activeSpec.archHeightM = 0.004;
+      activeSpec.waistCurve = 0.68;
+      activeSpec.cavityEnabled = true;
+      activeSpec.soundholeRadiusM = 0.050;
+      activeSpec.stringCount = 6;
+      activeSpec.bridgeU = 0.30;
+      activeSpec.bridgeV = 0.50;
+      activeSpec.ribCount = 5;
+      activeSynth.excitation = 0;
+      activeSynth.dampingScale = 0.78;
+    } else if (v === 8) {
+      activeSpec.boundary = 0;
+      activeSpec.lengthM = 0.36;
+      activeSpec.widthM = 0.21;
+      activeSpec.thicknessM = 0.003;
+      activeSpec.archHeightM = 0.015;
+      activeSpec.waistCurve = 0.72;
+      activeSpec.cavityEnabled = true;
+      activeSpec.soundholeRadiusM = 0.024;
+      activeSpec.stringCount = 4;
+      activeSpec.bridgeU = 0.48;
+      activeSpec.bridgeV = 0.50;
+      activeSpec.ribCount = 2;
+      activeSynth.excitation = 0;
+      activeSynth.dampingScale = 0.75;
+    } else if (v === 0) {
+      activeSpec.boundary = 0;
       activeSpec.lengthM = 1.24;
       activeSpec.widthM = 0.96;
       activeSpec.thicknessM = 0.0085;
       activeSpec.archHeightM = 0.016;
       activeSpec.waistCurve = 0.56;
       activeSpec.cavityEnabled = false;
-      activeSpec.stringsEnabled = true;
       activeSpec.stringCount = 24;
       activeSpec.bridgeU = 0.58;
       activeSpec.bridgeV = 0.46;
       activeSynth.excitation = 0;
-      activeSynth.stringMix = 0.88;
       activeSynth.dampingScale = 0.78;
-      bridge.applyAllParams(activeSynth);
-    } else if (v === 7 && (activeSpec.lengthM > 0.72 || !activeSpec.cavityEnabled || activeSpec.soundholeRadiusM < 0.015)) {
-      activeSpec.lengthM = 0.50;
-      activeSpec.widthM = 0.40;
-      activeSpec.thicknessM = 0.003;
-      activeSpec.archHeightM = 0.004;
-      activeSpec.waistCurve = 0.68;
-      activeSpec.cavityEnabled = true;
-      activeSpec.soundholeRadiusM = 0.050;
-      activeSpec.stringsEnabled = true;
-      activeSpec.stringCount = 6;
-      activeSpec.bridgeU = 0.30;
-      activeSpec.bridgeV = 0.50;
-      activeSynth.excitation = 1;
-      activeSynth.stringMix = 0.90;
-      activeSynth.dampingScale = 0.65;
-      bridge.applyAllParams(activeSynth);
     }
+
+    bridge.applyAllParams(activeSynth);
     selectedInstrumentKey = '';
+    const nextTitle = buildCustomTitle();
+    activeSpec.presetName = nextTitle;
     renderInstrumentOptions();
     syncAllControls();
-    const found = BODY_TYPES.find((b) => b.value === v);
-    const hiddenFound = HIDDEN_BODY_TYPES[v];
-    const shapeLabel = found
-      ? lang === 'ja' ? found.labelJa : found.labelEn
-      : hiddenFound
-        ? lang === 'ja' ? hiddenFound.labelJa : hiddenFound.labelEn
-        : undefined;
-    triggerFemSolve(shapeLabel);
-  });
-  let transientBodyOpt: HTMLOptionElement | null = null;
-  const syncBodySelectValue = (bodyTypeVal: number) => {
-    if (transientBodyOpt) {
-      transientBodyOpt.remove();
-      transientBodyOpt = null;
-    }
-    const hidden = HIDDEN_BODY_TYPES[bodyTypeVal];
-    if (hidden) {
-      transientBodyOpt = document.createElement('option');
-      transientBodyOpt.value = String(bodyTypeVal);
-      transientBodyOpt.textContent = lang === 'ja' ? hidden.labelJa : hidden.labelEn;
-      bodySel.select.appendChild(transientBodyOpt);
-    }
-    bodySel.select.value = String(bodyTypeVal);
+    triggerFemSolve(nextTitle);
   };
-  syncBodySelectValue(activeSpec.bodyType);
-  const bcSel = makeSelect(t('lblBoundary', lang), BOUNDARIES, activeSpec.boundary, (v) => {
+
+  const bcSel = makeSelect(t('lblBoundary', lang), [], activeSpec.boundary, (v) => {
     activeSpec.boundary = v;
+    viewport.setBoundary(v);
     triggerFemSolve();
   });
-  secStruct.body.append(bodySel.field, bcSel.field);
+  const syncBoundaryOptionsForBody = () => {
+    const allowed = getAllowedBoundariesForBody(activeSpec.bodyType, activeSpec.lengthM, activeSpec.widthM, lang);
+    bcSel.select.innerHTML = '';
+    for (const optDef of allowed) {
+      const opt = document.createElement('option');
+      opt.value = String(optDef.value);
+      opt.textContent = optDef.label;
+      bcSel.select.appendChild(opt);
+    }
+    const chosen = allowed.some((a) => a.value === activeSpec.boundary) ? activeSpec.boundary : allowed[0].value;
+    activeSpec.boundary = chosen;
+    bcSel.select.value = String(chosen);
+  };
+  syncBoundaryOptionsForBody();
 
   const lengthCtl = createSliderField(t('lblLength', lang), 0.14, 1.8, 0.01, activeSpec.lengthM, (v) => `${v.toFixed(2)} m`, (v) => {
     activeSpec.lengthM = v;
+    syncBoundaryOptionsForBody();
   }, () => triggerFemSolve());
   const widthCtl = createSliderField(t('lblWidth', lang), 0.05, 1.4, 0.01, activeSpec.widthM, (v) => `${v.toFixed(2)} m`, (v) => {
     activeSpec.widthM = v;
+    syncBoundaryOptionsForBody();
   }, () => triggerFemSolve());
   const thickCtl = createSliderField(t('lblThickness', lang), 0.003, 0.05, 0.0005, activeSpec.thicknessM, (v) => `${(v * 1000).toFixed(1)} mm`, (v) => {
     activeSpec.thicknessM = v;
   }, () => triggerFemSolve());
+  const isShellArchBody = (bt: number) => bt === 0 || bt === 3 || bt === 7 || bt === 8 || bt === 9;
   const archCtl = createSliderField(t('lblArch', lang), 0.0, 0.72, 0.01, activeSpec.archHeightM, (v) => v.toFixed(2), (v) => {
-    activeSpec.archHeightM = v * 0.05;
-    activeSpec.undercutDepth = v;
+    if (isShellArchBody(activeSpec.bodyType)) {
+      activeSpec.archHeightM = v * 0.05;
+    } else {
+      activeSpec.undercutDepth = v;
+    }
   }, () => triggerFemSolve());
   const waistCtl = createSliderField(t('lblWaist', lang), 0.0, 1.0, 0.02, activeSpec.waistCurve ?? 0.56, (v) => `${Math.round(v * 100)}%`, (v) => {
     activeSpec.waistCurve = v;
@@ -1166,14 +1704,60 @@ async function bootstrap(): Promise<void> {
   }, () => triggerFemSolve());
   const ribCountCtl = createSliderField(t('lblRibs', lang), 0, 10, 1, activeSpec.ribCount, (v) => `${Math.round(v)}`, (v) => {
     activeSpec.ribCount = Math.round(v);
+    ribStiffCtl.setDisabled(activeSpec.ribCount <= 0);
   }, () => triggerFemSolve());
   const ribStiffCtl = createSliderField(t('lblRibStiff', lang), 0.2, 3.0, 0.05, activeSpec.ribStiffnessScale, (v) => `${v.toFixed(2)}x`, (v) => {
     activeSpec.ribStiffnessScale = v;
   }, () => triggerFemSolve());
 
-  secStruct.body.append(lengthCtl.el, widthCtl.el, thickCtl.el, archCtl.el, waistCtl.el, taperCtl.el, ribCountCtl.el, ribStiffCtl.el);
+  const syncGeometryControlsForBodyType = (bodyType: number) => {
+    const isRevolved = bodyType === 1 || bodyType === 10;
+    const isBar = bodyType === 2;
+    const isTube = bodyType === 6;
+    const isCustomMesh = bodyType === 5;
+    const supportsRibs = bodyType === 0 || bodyType === 3 || bodyType === 4 || bodyType === 7 || bodyType === 8 || bodyType === 9;
+    const supportsWaist = bodyType === 0 || bodyType === 1 || bodyType === 7 || bodyType === 8 || bodyType === 9 || bodyType === 10;
+    const supportsTaper = !isBar && !isTube && !isCustomMesh;
+    const supportsArch = !isTube && !isCustomMesh;
 
-  const secMat = makeAccordionSection(leftDrawer, t('secMaterial', lang));
+    ribCountCtl.el.hidden = !supportsRibs;
+    ribStiffCtl.el.hidden = !supportsRibs;
+    ribStiffCtl.setDisabled(activeSpec.ribCount <= 0);
+    waistCtl.el.hidden = !supportsWaist;
+    taperCtl.el.hidden = !supportsTaper;
+    archCtl.el.hidden = !supportsArch;
+
+    if (isRevolved) {
+      lengthCtl.setLabel(t('lblHeight', lang));
+      widthCtl.setLabel(t('lblRimDiameter', lang));
+      thickCtl.setLabel(t('lblWallThickness', lang));
+      archCtl.setLabel(t('lblCrownProfile', lang));
+      waistCtl.setLabel(t('lblFlareCurve', lang));
+      taperCtl.setLabel(t('lblLipTaper', lang));
+    } else if (isBar) {
+      lengthCtl.setLabel(t('lblBarLength', lang));
+      widthCtl.setLabel(t('lblBarWidth', lang));
+      thickCtl.setLabel(t('lblThickness', lang));
+      archCtl.setLabel(t('lblUndercutDepth', lang));
+    } else if (isTube) {
+      lengthCtl.setLabel(t('lblTubeLength', lang));
+      widthCtl.setLabel(t('lblOuterDiameter', lang));
+      thickCtl.setLabel(t('lblWallThickness', lang));
+    } else {
+      lengthCtl.setLabel(t('lblLength', lang));
+      widthCtl.setLabel(t('lblWidth', lang));
+      thickCtl.setLabel(t('lblThickness', lang));
+      archCtl.setLabel(t('lblArch', lang));
+      waistCtl.setLabel(t('lblWaist', lang));
+      taperCtl.setLabel(t('lblTaper', lang));
+    }
+    syncBoundaryOptionsForBody();
+  };
+
+  const cavityToggle = makeToggle(t('lblHelmholtz', lang), activeSpec.cavityEnabled, (b) => {
+    activeSpec.cavityEnabled = b;
+    triggerFemSolve();
+  });
 
   const physicsPill = document.createElement('div');
   physicsPill.className = 'ff-physics-pill';
@@ -1182,12 +1766,13 @@ async function bootstrap(): Promise<void> {
     const rho = Math.max(activeSpec.densityKgM3, 1);
     const c = Math.sqrt(ePa / rho);
     const zMRayl = (rho * c) / 1e6;
-    physicsPill.innerHTML = `<span class="ff-math">c</span> = ${Math.round(c)} m/s · <span class="ff-math">Z</span> = ${zMRayl.toFixed(1)} MRayl`;
+    physicsPill.innerHTML = `<span class="ff-math">c</span> = ${Math.round(c)} m/s  |  <span class="ff-math">Z</span> = ${zMRayl.toFixed(1)} MRayl`;
   };
 
-  const matSel = makeSelect(t('lblMaterial', lang), MATERIALS, activeSpec.materialId, (v) => {
+  handleSelectMaterial = (v: number) => {
     const m = MATERIALS.find((x) => x.value === v);
     activeSpec.materialId = v;
+    presetBrowser.setCurrentSpecMeta(activeSpec.bodyType, activeSpec.materialId);
     if (m) {
       activeSpec.youngsModulusGPa = m.E;
       activeSpec.anisotropyRatio = m.aniso;
@@ -1201,49 +1786,78 @@ async function bootstrap(): Promise<void> {
       lossCtl.setValue(m.alpha);
       updatePhysicsPill();
     }
-    triggerFemSolve();
-  });
-  const youngsCtl = createSliderField(t('lblYoungs', lang), 1.0, 1150.0, 1.0, activeSpec.youngsModulusGPa, (v) => `${v.toFixed(1)} GPa`, (v) => {
+    if (!selectedInstrumentKey) {
+      const nextTitle = buildCustomTitle();
+      activeSpec.presetName = nextTitle;
+      triggerFemSolve(nextTitle);
+    } else {
+      triggerFemSolve();
+    }
+  };
+  const youngsCtl = createSliderField(t('lblYoungs', lang), 0.02, 1150.0, 0.1, activeSpec.youngsModulusGPa, (v) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)} GPa`, (v) => {
     activeSpec.youngsModulusGPa = v;
     updatePhysicsPill();
   }, () => triggerFemSolve(), { labelHtml: true, tooltip: TIP_DICT[lang].youngs });
-  const densityCtl = createSliderField(t('lblDensity', lang), 200.0, 22000.0, 10.0, activeSpec.densityKgM3, (v) => `${Math.round(v)} kg/m³`, (v) => {
+  const densityCtl = createSliderField(t('lblDensity', lang), 80.0, 22000.0, 10.0, activeSpec.densityKgM3, (v) => `${Math.round(v)} kg/m³`, (v) => {
     activeSpec.densityKgM3 = v;
     updatePhysicsPill();
   }, () => triggerFemSolve(), { labelHtml: true, tooltip: TIP_DICT[lang].density });
-  const poissonCtl = createSliderField(t('lblPoisson', lang), 0.08, 0.46, 0.01, activeSpec.poissonRatio ?? 0.33, (v) => v.toFixed(2), (v) => {
+  const poissonCtl = createSliderField(t('lblPoisson', lang), -0.45, 0.48, 0.01, activeSpec.poissonRatio ?? 0.33, (v) => v.toFixed(2), (v) => {
     activeSpec.poissonRatio = v;
   }, () => triggerFemSolve(), { labelHtml: true, tooltip: TIP_DICT[lang].poisson });
-  const anisoCtl = createSliderField(t('lblAniso', lang), 0.04, 1.0, 0.01, activeSpec.anisotropyRatio, (v) => v.toFixed(2), (v) => {
+  const anisoCtl = createSliderField(t('lblAniso', lang), 0.03, 1.0, 0.01, activeSpec.anisotropyRatio, (v) => v.toFixed(2), (v) => {
     activeSpec.anisotropyRatio = v;
   }, () => triggerFemSolve(), { labelHtml: true, tooltip: TIP_DICT[lang].aniso });
-  const lossCtl = createSliderField(t('lblLoss', lang), 0.08, 6.0, 0.04, activeSpec.rayleighAlpha ?? 0.8, (v) => v.toFixed(2), (v) => {
+  const lossCtl = createSliderField(t('lblLoss', lang), 0.05, 16.0, 0.04, activeSpec.rayleighAlpha ?? 0.8, (v) => v.toFixed(2), (v) => {
     activeSpec.rayleighAlpha = v;
   }, () => triggerFemSolve(), { labelHtml: true, tooltip: TIP_DICT[lang].loss });
 
   updatePhysicsPill();
-  secMat.body.append(matSel.field, physicsPill, youngsCtl.el, densityCtl.el, poissonCtl.el, anisoCtl.el, lossCtl.el);
+  presetBrowser.matPhysicsMountEl.append(physicsPill, youngsCtl.el, densityCtl.el, poissonCtl.el, anisoCtl.el, lossCtl.el);
 
-  const secCav = makeAccordionSection(leftDrawer, t('secCavity', lang));
-
-  const cavityToggle = makeToggle(t('lblHelmholtz', lang), activeSpec.cavityEnabled, (b) => {
-    activeSpec.cavityEnabled = b;
-    triggerFemSolve();
-  });
-
-  // 2D XY Bridge Pad + conditional dimming when coupled string bridge is disabled
+  // 2D XY Bridge Pad + Strings state (contextual right drawer section + experimental Shape tab toggle)
   const bridgeControlsWrap = document.createElement('div');
   const syncBridgeDimming = () => {
     bridgeControlsWrap.classList.toggle('ff-dimmed', !activeSpec.stringsEnabled);
   };
 
-  const stringNetToggle = makeToggle(t('lblStringBridge', lang), activeSpec.stringsEnabled, (b) => {
+  let syncStringSectionVisibility = () => {};
+  const applyStringsEnabled = (b: boolean) => {
     activeSpec.stringsEnabled = b;
+    if (!b) {
+      activeSynth.stringMix = 0.0;
+      bridge.setParam('stringMix', 0.0);
+    } else if ((activeSynth.stringMix ?? 0) <= 0.05) {
+      activeSynth.stringMix = 0.78;
+      bridge.setParam('stringMix', 0.78);
+    }
+    stringNetToggle.cb.checked = b;
+    addStringsToggle.cb.checked = b;
+    strMixCtl.setValue(activeSynth.stringMix);
+    syncStringSectionVisibility();
     syncBridgeDimming();
     syncExciterAvailability();
     viewport.setBridgeUv(activeSpec.bridgeU, activeSpec.bridgeV, b);
     triggerFemSolve();
-  });
+  };
+
+  const stringNetToggle = makeToggle(t('lblStringBridge', lang), activeSpec.stringsEnabled, applyStringsEnabled);
+  const addStringsToggle = makeToggle(t('wbAddStrings', lang), activeSpec.stringsEnabled, applyStringsEnabled);
+
+  presetBrowser.dimMountEl.append(
+    bcSel.field,
+    lengthCtl.el,
+    widthCtl.el,
+    thickCtl.el,
+    archCtl.el,
+    waistCtl.el,
+    taperCtl.el,
+    ribCountCtl.el,
+    ribStiffCtl.el,
+    cavityToggle.el
+  );
+  syncGeometryControlsForBodyType(activeSpec.bodyType);
+
   const bridgeEditToggle = makeToggle(t('lblDragBridge', lang), false, (b) => {
     viewport.setBridgeEditMode(b);
   });
@@ -1309,7 +1923,7 @@ async function bootstrap(): Promise<void> {
     xyCrossX.style.top = `${py.toFixed(1)}%`;
     xyPuck.style.left = `${px.toFixed(1)}%`;
     xyPuck.style.top = `${py.toFixed(1)}%`;
-    xyVal.textContent = `U ${u.toFixed(2)} · V ${v.toFixed(2)}`;
+    xyVal.textContent = `U ${u.toFixed(2)} / V ${v.toFixed(2)}`;
   };
   syncBridgePadVisual(activeSpec.bridgeU, activeSpec.bridgeV);
   syncBridgeDimming();
@@ -1352,12 +1966,403 @@ async function bootstrap(): Promise<void> {
     triggerFemSolve();
   });
 
-  bridgeControlsWrap.append(bridgeEditToggle.el, xyField, strMatSel.field, strCountCtl.el, strGaugeCtl.el, strTensionCtl.el);
-  secCav.body.append(cavityToggle.el, stringNetToggle.el, bridgeControlsWrap);
+  bridgeControlsWrap.append(xyField, bridgeEditToggle.el, strMatSel.field, strCountCtl.el, strGaugeCtl.el, strTensionCtl.el);
 
-  // Right Drawer (Exciter, Coupling, Output)
+  // Right Drawer: Section 1 — Exciter & Direction (always primary at top)
   const secExc = makeAccordionSection(rightDrawer, t('secExciter', lang));
+  secExc.head.classList.add('ff-sec-exciter');
+  secExc.body.classList.add('ff-sec-exciter');
 
+  const excRow = document.createElement('div');
+  excRow.className = 'ff-segmented-wrap ff-exc-icon-row';
+  const excKeys: I18nKey[] = ['excHammer', 'excPluck', 'excBow', 'excAirJet', 'excReed'];
+  const excIconNames = ['exc-mallet', 'exc-pick', 'exc-bow', 'exc-wind', 'exc-reed'] as const;
+  const excButtons: HTMLButtonElement[] = [];
+
+  const syncExciterVisual = () => {
+    viewport.setExciterVisual(
+      activeSynth.excitation,
+      activeSynth.hammerHardness,
+      0,
+      activeSynth.strikeU,
+      activeSynth.strikeV,
+      activeSynth.strikeAngle ?? 12,
+      activeSynth.strikeAzimuth ?? 0
+    );
+  };
+
+  const syncExciterAvailability = () => {
+    const compat = getAllowedExciters(activeSpec.bodyType, activeSpec.stringsEnabled);
+    if (!compat.allowed.has(activeSynth.excitation)) {
+      activeSynth.excitation = compat.fallback;
+      bridge.setParam('excitation', activeSynth.excitation);
+    }
+    excButtons.forEach((b, idx) => {
+      const ok = compat.allowed.has(idx);
+      b.disabled = !ok;
+      b.classList.toggle('disabled', !ok);
+      b.classList.toggle('active', idx === activeSynth.excitation);
+      const label = t(excKeys[idx], lang);
+      b.setAttribute('aria-label', label);
+      b.setAttribute('data-tip', ok ? label : `${label} — ${lang === 'ja' ? (compat.reasonJa[idx] || '') : (compat.reasonEn[idx] || '')}`);
+    });
+    updateExciterLabels();
+    syncStringSectionVisibility();
+    syncExciterVisual();
+  };
+
+  const updateExciterLabels = () => {
+    const isWind = activeSynth.excitation >= 3;
+    const hKey: I18nKey =
+      activeSynth.excitation === 0 ? 'lblHardnessHammer'
+      : activeSynth.excitation === 1 ? 'lblHardnessPluck'
+      : activeSynth.excitation === 2 ? 'lblHardnessBow'
+      : activeSynth.excitation === 3 ? 'lblHardnessJet'
+      : 'lblHardnessReed';
+    hardnessCtl.setLabel(t(hKey, lang));
+    strMixCtl.setLabel(t(isWind ? 'lblBoreCoupling' : 'lblStrCouplingShort', lang));
+  };
+
+  excKeys.forEach((k, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `ff-btn ff-exc-icon-btn${idx === activeSynth.excitation ? ' active' : ''}`;
+    btn.innerHTML = iconSvg(excIconNames[idx], 17);
+    btn.setAttribute('data-tip', t(k, lang));
+    btn.setAttribute('aria-label', t(k, lang));
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      activeSynth.excitation = idx;
+      bridge.setParam('excitation', idx);
+      excButtons.forEach((b, bi) => b.classList.toggle('active', bi === idx));
+      updateExciterLabels();
+      syncStringSectionVisibility();
+      syncExciterVisual();
+    });
+    excButtons.push(btn);
+    excRow.appendChild(btn);
+  });
+  const inlineStringsBox = document.createElement('div');
+  inlineStringsBox.className = 'ff-inline-strings ff-sec-strings';
+  const inlineStringsHead = document.createElement('div');
+  inlineStringsHead.className = 'ff-inline-strings-head';
+  const inlineStringsTitle = document.createElement('span');
+  inlineStringsTitle.className = 'ff-inline-strings-title';
+  inlineStringsTitle.textContent = t('secStringsBridge', lang);
+  const inlineStringsBadge = document.createElement('span');
+  inlineStringsBadge.className = 'ff-inline-strings-badge';
+  inlineStringsHead.append(inlineStringsTitle, inlineStringsBadge);
+  inlineStringsBox.appendChild(inlineStringsHead);
+  secExc.body.append(excRow, inlineStringsBox);
+
+  // Moved into Settings modal so main right drawer stays focused on performance.
+  let syncPhysicsModeUi: () => void = () => {};
+  physicsBadgeBtn.addEventListener('click', () => openSettingsModal());
+  const physicsModeToggle = makeToggle(t('lblPhysicsMode', lang), Boolean(activeSynth.physicsMode), (b) => {
+    activeSynth.physicsMode = b;
+    bridge.setParam('physicsMode', b);
+    syncPhysicsModeUi();
+  });
+  physicsModeToggle.el.title = TIP_DICT[lang].physicsMode;
+
+  const pitchToggle = makeToggle(t('lblPitchTrack', lang), activeSynth.pitchTracked, (b) => {
+    activeSynth.pitchTracked = b;
+    bridge.setParam('pitchTracked', b);
+  });
+
+  let handleSamplerToggleChange: (on: boolean) => void = () => {};
+  const samplerToggle = makeToggle(t('lblSamplerShort', lang), Math.round(activeSynth.playMode ?? 0) === 2, (on) => {
+    handleSamplerToggleChange(on);
+  });
+
+  const exciterDirPad = new ExciterDirectionPad({
+    azimuthDeg: activeSynth.strikeAzimuth ?? 0,
+    tiltDeg: activeSynth.strikeAngle ?? 12,
+    onChange: (az, tilt) => {
+      activeSynth.strikeAzimuth = az;
+      activeSynth.strikeAngle = tilt;
+      bridge.setParam('strikeAzimuth', az);
+      bridge.setParam('strikeAngle', tilt);
+      syncExciterVisual();
+    },
+    onGestureStart: () => {
+      bridge.beginParamGesture?.('strikeAzimuth');
+      bridge.beginParamGesture?.('strikeAngle');
+    },
+    onGestureEnd: () => {
+      bridge.endParamGesture?.('strikeAzimuth');
+      bridge.endParamGesture?.('strikeAngle');
+    }
+  });
+  viewport.onExciterDirectionChange?.((az, tilt) => {
+    activeSynth.strikeAzimuth = az;
+    activeSynth.strikeAngle = tilt;
+    exciterDirPad.setValue(az, tilt);
+    bridge.setParam('strikeAzimuth', az);
+    bridge.setParam('strikeAngle', tilt);
+    syncExciterVisual();
+  });
+  viewport.onHoverModeCoupling?.((weights) => {
+    spectrum.setHoverCoupling(weights);
+  });
+
+  const excTopRow = document.createElement('div');
+  excTopRow.className = 'ff-exc-top-row';
+  excTopRow.append(pitchToggle.el, samplerToggle.el);
+
+  const paramGestures = (key: keyof SynthParamsJson) => ({
+    onGestureStart: () => bridge.beginParamGesture?.(key),
+    onGestureEnd: () => bridge.endParamGesture?.(key)
+  });
+
+  const hardnessCtl = createKnobField(
+    t('lblHardnessHammer', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.hammerHardness,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.hammerHardness = v;
+      bridge.setParam('hammerHardness', v);
+      syncExciterVisual();
+    },
+    undefined,
+    paramGestures('hammerHardness')
+  );
+  const surfaceTextureCtl = createKnobField(
+    t('lblSurfaceTextureShort', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.surfaceTexture ?? 0.45,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.surfaceTexture = v;
+      bridge.setParam('surfaceTexture', v);
+    },
+    undefined,
+    paramGestures('surfaceTexture')
+  );
+  const dampingCtl = createKnobField(
+    t('lblDampingShort', lang),
+    0.15,
+    2.8,
+    0.01,
+    activeSynth.dampingScale,
+    (v) => `${v.toFixed(2)}x`,
+    (v) => {
+      activeSynth.dampingScale = v;
+      bridge.setParam('dampingScale', v);
+    },
+    undefined,
+    { tooltip: TIP_DICT[lang].damping, ...paramGestures('dampingScale') }
+  );
+  const handDampingCtl = createKnobField(
+    t('lblHandDampingShort', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.handDamping ?? 0,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.handDamping = v;
+      bridge.setParam('handDamping', v);
+      viewport.setHandDamping(v);
+    },
+    undefined,
+    { tooltip: TIP_DICT[lang].handDamping, ...paramGestures('handDamping') }
+  );
+  const brightCtl = createKnobField(
+    t('lblBrightnessShort', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.brightness,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.brightness = v;
+      bridge.setParam('brightness', v);
+    },
+    undefined,
+    paramGestures('brightness')
+  );
+
+  const rollCtl = createKnobField(t('lblRollShort', lang), 0, 18, 0.1, activeSynth.rollRate ?? 0, (v) => (v <= 0 ? t('rollSingle', lang) : `${v.toFixed(1)} Hz`), (v) => {
+    activeSynth.rollRate = v;
+    bridge.setParam('rollRate', v);
+  }, undefined, paramGestures('rollRate'));
+
+  const excKnobGrid = document.createElement('div');
+  excKnobGrid.className = 'ff-knob-grid ff-knob-grid-3';
+  excKnobGrid.append(hardnessCtl.el, surfaceTextureCtl.el, brightCtl.el, dampingCtl.el, handDampingCtl.el, rollCtl.el);
+
+  secExc.body.append(excTopRow, excKnobGrid, exciterDirPad.el);
+
+  // Right Drawer: Contextual Strings & Bridge mounted inline under Pluck / Bow exciters
+  const strMixCtl = createKnobField(t('lblStrCouplingShort', lang), 0, 1, 0.01, activeSynth.stringMix, (v) => `${Math.round(v * 100)}%`, (v) => {
+    activeSynth.stringMix = v;
+    bridge.setParam('stringMix', v);
+  }, undefined, paramGestures('stringMix'));
+  const inhumCtl = createKnobField(
+    t('lblInharmonicityShort', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.inharmonicity ?? 0.25,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.inharmonicity = v;
+      bridge.setParam('inharmonicity', v);
+    },
+    undefined,
+    { tooltip: TIP_DICT[lang].inharmonicity, ...paramGestures('inharmonicity') }
+  );
+  const detuneCtl = createKnobField(t('lblDetuneShort', lang), 0, 1, 0.01, activeSynth.unisonDetune, (v) => `${(v * 6).toFixed(1)} ct`, (v) => {
+    activeSynth.unisonDetune = v;
+    bridge.setParam('unisonDetune', v);
+  }, undefined, paramGestures('unisonDetune'));
+  const strKnobGrid = document.createElement('div');
+  strKnobGrid.className = 'ff-knob-grid ff-knob-grid-3';
+  strKnobGrid.append(strMixCtl.el, inhumCtl.el, detuneCtl.el);
+
+  const strSpecsDetails = document.createElement('details');
+  strSpecsDetails.className = 'ff-sub-disclosure';
+  const strSpecsSummary = document.createElement('summary');
+  strSpecsSummary.textContent = t('lblStringSpecsBridge', lang);
+  strSpecsDetails.append(strSpecsSummary, bridgeControlsWrap);
+
+  const strMixWrap = document.createElement('div');
+  strMixWrap.append(strKnobGrid, strSpecsDetails);
+  inlineStringsBox.append(stringNetToggle.el, strMixWrap);
+
+  syncStringSectionVisibility = () => {
+    const exc = Math.round(activeSynth.excitation ?? 0);
+    const isStringExciter = exc === 1 || exc === 2;
+    const on = Boolean(activeSpec?.stringsEnabled);
+    inlineStringsBox.hidden = !isStringExciter;
+    addStringsToggle.cb.checked = on;
+    inlineStringsBadge.textContent = on ? 'ON' : 'OFF';
+    inlineStringsBadge.classList.toggle('on', on);
+    strMixWrap.hidden = !on;
+  };
+  syncStringSectionVisibility();
+
+  // Right Drawer: Section 3 — Radiation, Acoustic Space & Output
+  const secRad = makeAccordionSection(rightDrawer, t('secOutput', lang));
+  secRad.head.classList.add('ff-sec-space');
+  secRad.body.classList.add('ff-sec-space');
+
+  const roomSpacePad = new RoomSpacePad({
+    roomType: activeSynth.roomType ?? 2,
+    roomSize: activeSynth.roomSize ?? 1.0,
+    roomDecay: activeSynth.roomDecay ?? 0.45,
+    roomMix: activeSynth.roomMix ?? 0.28,
+    onChange: (roomType, roomSize, roomDecay, turnedOnFromOff) => {
+      activeSynth.roomType = roomType;
+      activeSynth.roomSize = roomSize;
+      activeSynth.roomDecay = roomDecay;
+      bridge.setParam('roomType', roomType);
+      bridge.setParam('roomSize', roomSize);
+      bridge.setParam('roomDecay', roomDecay);
+      if (turnedOnFromOff && (activeSynth.roomMix ?? 0) < 0.05) {
+        activeSynth.roomMix = 0.28;
+        roomMixCtl.setValue(0.28);
+        bridge.setParam('roomMix', 0.28);
+      }
+      viewport.setRoomConfig(roomType, roomSize, activeSynth.roomMix ?? 0.28, roomDecay);
+    },
+    onGestureStart: () => {
+      bridge.beginParamGesture?.('roomSize');
+      bridge.beginParamGesture?.('roomDecay');
+    },
+    onGestureEnd: () => {
+      bridge.endParamGesture?.('roomSize');
+      bridge.endParamGesture?.('roomDecay');
+    }
+  });
+
+  const roomMixCtl = createKnobField(t('lblRoomMixShort', lang), 0, 1, 0.01, activeSynth.roomMix ?? 0.28, (v) => `${Math.round(v * 100)}%`, (v) => {
+    activeSynth.roomMix = v;
+    bridge.setParam('roomMix', v);
+    roomSpacePad.setState(activeSynth.roomType ?? 2, activeSynth.roomSize ?? 1.0, activeSynth.roomDecay ?? 0.45, v);
+    viewport.setRoomConfig(activeSynth.roomType ?? 2, activeSynth.roomSize ?? 1.0, v, activeSynth.roomDecay ?? 0.45);
+  }, undefined, paramGestures('roomMix'));
+  const gainCtl = createKnobField(t('lblMasterShort', lang), 0, 1.4, 0.01, activeSynth.masterGain, (v) => `${Math.round(v * 100)}%`, (v) => {
+    activeSynth.masterGain = v;
+    bridge.setParam('masterGain', v);
+  }, undefined, paramGestures('masterGain'));
+  const stereoWidthCtl = createKnobField(t('lblStereoWidthShort', lang), 0, 1.5, 0.01, activeSynth.stereoWidth, (v) => `${Math.round(v * 100)}%`, (v) => {
+    activeSynth.stereoWidth = v;
+    bridge.setParam('stereoWidth', v);
+  }, undefined, paramGestures('stereoWidth'));
+  const roomKnobGrid = document.createElement('div');
+  roomKnobGrid.className = 'ff-knob-grid ff-knob-grid-3';
+  roomKnobGrid.append(roomMixCtl.el, stereoWidthCtl.el, gainCtl.el);
+
+  const micOutputTitle = document.createElement('div');
+  micOutputTitle.className = 'ff-subhead';
+  micOutputTitle.textContent = t('lblMicOutputTitle', lang);
+
+  const nonlinCtl = createKnobField(
+    t('lblShimmerShort', lang),
+    0,
+    1,
+    0.01,
+    activeSynth.nonlinearity,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => {
+      activeSynth.nonlinearity = v;
+      bridge.setParam('nonlinearity', v);
+    },
+    undefined,
+    { tooltip: TIP_DICT[lang].shimmer, ...paramGestures('nonlinearity') }
+  );
+  const micDistCtl = createKnobField(
+    t('lblMicDistShort', lang),
+    0.25,
+    3.0,
+    0.05,
+    activeSpec.micDistanceRatio ?? 1.0,
+    (v) => `${v.toFixed(2)}x`,
+    (v) => {
+      activeSpec.micDistanceRatio = v;
+      viewport.setMicConfig(v, activeSpec.micAngleDeg ?? 35.0, activeSpec.micHeightRatio ?? 0.75);
+    },
+    () => triggerFemSolve()
+  );
+  const micAngCtl = createKnobField(
+    t('lblMicAngleShort', lang),
+    0,
+    90,
+    1,
+    activeSpec.micAngleDeg ?? 35.0,
+    (v) => `${Math.round(v)}°`,
+    (v) => {
+      activeSpec.micAngleDeg = v;
+      viewport.setMicConfig(activeSpec.micDistanceRatio ?? 1.0, v, activeSpec.micHeightRatio ?? 0.75);
+    },
+    () => triggerFemSolve()
+  );
+
+  const radKnobGrid = document.createElement('div');
+  radKnobGrid.className = 'ff-knob-grid ff-knob-grid-3';
+  radKnobGrid.append(micDistCtl.el, micAngCtl.el, nonlinCtl.el);
+
+  syncPhysicsModeUi = () => {
+    const on = Boolean(activeSynth.physicsMode);
+    physicsBadgeBtn.hidden = !on;
+    physicsBadgeBtn.textContent = t('physicsBadgeLabel', lang);
+    physicsBadgeBtn.title = t('physicsBadgeTip', lang);
+    [roomSpacePad.el, roomMixCtl.el, brightCtl.el, detuneCtl.el, nonlinCtl.el].forEach((el) => {
+      el.classList.toggle('ff-dimmed', on);
+    });
+  };
+  syncPhysicsModeUi();
+
+  secRad.body.append(roomSpacePad.el, roomKnobGrid, micOutputTitle, radKnobGrid);
+
+  // Right Drawer: Section 4 (Bottom Optional) — Forge Sampler [OFF/ON]
   const fmtMidiNote = (n: number): string => {
     const r = Math.round(n);
     const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -1367,35 +2372,16 @@ async function bootstrap(): Promise<void> {
   let lastCapture: { frames: number; sampleRate: number; rootNote: number; durationSec: number } | null = null;
   let captureInFlight = false;
 
-  const playModeLabel = document.createElement('div');
-  playModeLabel.className = 'ff-hint-text';
-  playModeLabel.style.marginBottom = '4px';
-  playModeLabel.textContent = t('lblPlayMode', lang);
-
-  const playModeRow = document.createElement('div');
-  playModeRow.className = 'ff-segmented-wrap';
-  playModeRow.style.marginBottom = '8px';
-  const playModeKeys: I18nKey[] = ['modeInstrument', 'modeSpatial', 'modeSampler'];
-  const playModeButtons: HTMLButtonElement[] = [];
-
-  const spatialHintEl = document.createElement('div');
-  spatialHintEl.className = 'ff-hint-text';
-  spatialHintEl.style.marginBottom = '8px';
-  spatialHintEl.style.padding = '6px 8px';
-  spatialHintEl.style.borderRadius = '6px';
-  spatialHintEl.style.background = 'rgba(0, 212, 255, 0.08)';
-  spatialHintEl.style.border = '1px solid rgba(0, 212, 255, 0.22)';
-  spatialHintEl.textContent = t('spatialHint', lang);
+  const samplerSubHead = document.createElement('div');
+  samplerSubHead.className = 'ff-section-head ff-sec-sampler ff-sampler-head';
+  samplerSubHead.hidden = true;
+  const samplerTitleEl = document.createElement('span');
+  samplerTitleEl.textContent = t('lblForgeSampler', lang);
+  samplerSubHead.append(samplerTitleEl);
 
   const samplerPanelEl = document.createElement('div');
-  samplerPanelEl.style.display = 'none';
-  samplerPanelEl.style.flexDirection = 'column';
-  samplerPanelEl.style.gap = '8px';
-  samplerPanelEl.style.padding = '8px';
-  samplerPanelEl.style.marginBottom = '8px';
-  samplerPanelEl.style.borderRadius = '6px';
-  samplerPanelEl.style.background = 'rgba(255, 255, 255, 0.03)';
-  samplerPanelEl.style.border = '1px solid rgba(255, 255, 255, 0.1)';
+  samplerPanelEl.className = 'ff-section-body ff-sec-sampler ff-sampler-body';
+  samplerPanelEl.hidden = true;
 
   const samplerBtnRow = document.createElement('div');
   samplerBtnRow.style.display = 'flex';
@@ -1429,7 +2415,7 @@ async function bootstrap(): Promise<void> {
       return;
     }
     const khz = (lastCapture.sampleRate / 1000).toFixed(lastCapture.sampleRate % 1000 === 0 ? 0 : 1);
-    samplerStatusEl.textContent = `${t('samplerCapturedLabel', lang)} · ${fmtMidiNote(lastCapture.rootNote)} · ${lastCapture.durationSec.toFixed(2)}s · ${khz}kHz`;
+    samplerStatusEl.textContent = `${t('samplerCapturedLabel', lang)} / ${fmtMidiNote(lastCapture.rootNote)} / ${lastCapture.durationSec.toFixed(2)}s / ${khz}kHz`;
   };
 
   const runCapture = async () => {
@@ -1473,7 +2459,9 @@ async function bootstrap(): Promise<void> {
     (v) => {
       activeSynth.samplerRoot = Math.round(v);
       bridge.setParam('samplerRoot', activeSynth.samplerRoot);
-    }
+    },
+    undefined,
+    paramGestures('samplerRoot')
   );
   const samplerAttackCtl = createSliderField(
     t('lblSamplerAttack', lang), 0.001, 0.25, 0.001, activeSynth.samplerAttack ?? 0.004,
@@ -1481,7 +2469,9 @@ async function bootstrap(): Promise<void> {
     (v) => {
       activeSynth.samplerAttack = v;
       bridge.setParam('samplerAttack', v);
-    }
+    },
+    undefined,
+    paramGestures('samplerAttack')
   );
   const samplerReleaseCtl = createSliderField(
     t('lblSamplerRelease', lang), 0.03, 4.0, 0.01, activeSynth.samplerRelease ?? 0.45,
@@ -1489,7 +2479,9 @@ async function bootstrap(): Promise<void> {
     (v) => {
       activeSynth.samplerRelease = v;
       bridge.setParam('samplerRelease', v);
-    }
+    },
+    undefined,
+    paramGestures('samplerRelease')
   );
   const samplerLoopToggle = makeToggle(t('lblSamplerLoop', lang), Boolean(activeSynth.samplerLoop), (b) => {
     activeSynth.samplerLoop = b;
@@ -1507,221 +2499,33 @@ async function bootstrap(): Promise<void> {
 
   const syncPlayModeUi = () => {
     const mode = Math.round(activeSynth.playMode ?? 0);
-    playModeButtons.forEach((b, idx) => b.classList.toggle('active', idx === mode));
-    spatialHintEl.hidden = mode !== 1;
-    samplerPanelEl.style.display = mode === 2 ? 'flex' : 'none';
-    pitchToggle.el.hidden = mode !== 0;
+    const isSampler = mode === 2;
+    samplerToggle.cb.checked = isSampler;
+    samplerSubHead.hidden = !isSampler;
+    samplerPanelEl.hidden = !isSampler;
+    pitchToggle.cb.disabled = isSampler;
+    pitchToggle.el.classList.toggle('is-disabled', isSampler);
     updateSamplerStatus();
   };
 
-  playModeKeys.forEach((k, idx) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `ff-btn${idx === (activeSynth.playMode ?? 0) ? ' active' : ''}`;
-    btn.textContent = t(k, lang);
-    btn.addEventListener('click', () => {
-      activeSynth.playMode = idx;
-      bridge.setParam('playMode', idx);
-      syncPlayModeUi();
-      if (idx === 2 && !lastCapture) {
-        void runCapture();
-      }
-    });
-    playModeButtons.push(btn);
-    playModeRow.appendChild(btn);
-  });
-  secExc.body.append(playModeLabel, playModeRow, spatialHintEl, samplerPanelEl);
-
-  const excRow = document.createElement('div');
-  excRow.className = 'ff-segmented-wrap';
-  const excKeys: I18nKey[] = ['excHammer', 'excPluck', 'excBow', 'excAirJet', 'excReed'];
-  const excButtons: HTMLButtonElement[] = [];
-  let bowAngleDeg = 0;
-
-  const syncExciterVisual = () => {
-    viewport.setExciterVisual(
-      activeSynth.excitation,
-      activeSynth.hammerHardness,
-      bowAngleDeg,
-      activeSynth.strikeU,
-      activeSynth.strikeV,
-      activeSynth.strikeAngle ?? 12
-    );
-  };
-
-  const syncExciterAvailability = () => {
-    const compat = getAllowedExciters(activeSpec.bodyType, activeSpec.stringsEnabled);
-    if (!compat.allowed.has(activeSynth.excitation)) {
-      activeSynth.excitation = compat.fallback;
-      bridge.setParam('excitation', activeSynth.excitation);
+  handleSamplerToggleChange = (on: boolean) => {
+    const nextMode = on ? 2 : 0;
+    activeSynth.playMode = nextMode;
+    bridge.setParam('playMode', nextMode);
+    syncPlayModeUi();
+    if (nextMode === 2 && !lastCapture) {
+      void runCapture();
     }
-    excButtons.forEach((b, idx) => {
-      const ok = compat.allowed.has(idx);
-      b.disabled = !ok;
-      b.classList.toggle('disabled', !ok);
-      b.classList.toggle('active', idx === activeSynth.excitation);
-      b.title = ok ? '' : (lang === 'ja' ? (compat.reasonJa[idx] || '') : (compat.reasonEn[idx] || ''));
-    });
-    bowAngleCtl.el.hidden = activeSynth.excitation !== 2;
-    updateExciterLabels();
-    syncExciterVisual();
   };
+  rightDrawer.append(samplerSubHead, samplerPanelEl);
 
-  const updateExciterLabels = () => {
-    const isWind = activeSynth.excitation >= 3;
-    const hKey: I18nKey =
-      activeSynth.excitation === 0 ? 'lblHardnessHammer'
-      : activeSynth.excitation === 1 ? 'lblHardnessPluck'
-      : activeSynth.excitation === 2 ? 'lblHardnessBow'
-      : activeSynth.excitation === 3 ? 'lblHardnessJet'
-      : 'lblHardnessReed';
-    hardnessCtl.setLabel(t(hKey, lang));
-    strMixCtl.setLabel(t(isWind ? 'lblBoreCoupling' : 'lblStrCoupling', lang));
-  };
-
-  excKeys.forEach((k, idx) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `ff-btn${idx === activeSynth.excitation ? ' active' : ''}`;
-    btn.textContent = t(k, lang);
-    btn.addEventListener('click', () => {
-      if (btn.disabled) return;
-      activeSynth.excitation = idx;
-      bridge.setParam('excitation', idx);
-      excButtons.forEach((b, bi) => b.classList.toggle('active', bi === idx));
-      bowAngleCtl.el.hidden = idx !== 2;
-      updateExciterLabels();
-      syncExciterVisual();
-    });
-    excButtons.push(btn);
-    excRow.appendChild(btn);
-  });
-  secExc.body.appendChild(excRow);
-
-  const physicsModeToggle = makeToggle(t('lblPhysicsMode', lang), Boolean(activeSynth.physicsMode), (b) => {
-    activeSynth.physicsMode = b;
-    bridge.setParam('physicsMode', b);
-  });
-  physicsModeToggle.el.title = TIP_DICT[lang].physicsMode;
-  const pitchToggle = makeToggle(t('lblPitchTrack', lang), activeSynth.pitchTracked, (b) => {
-    activeSynth.pitchTracked = b;
-    bridge.setParam('pitchTracked', b);
-  });
-  const hardnessCtl = createSliderField(t('lblHardnessHammer', lang), 0, 1, 0.01, activeSynth.hammerHardness, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.hammerHardness = v;
-    bridge.setParam('hammerHardness', v);
-    syncExciterVisual();
-  });
-  const bowAngleCtl = createSliderField(t('lblBowAngle', lang), -60, 60, 1, bowAngleDeg, (v) => `${Math.round(v)}°`, (v) => {
-    bowAngleDeg = v;
-    syncExciterVisual();
-  });
-  bowAngleCtl.el.hidden = activeSynth.excitation !== 2;
-  const dampingCtl = createSliderField(t('lblDamping', lang), 0.15, 2.8, 0.01, activeSynth.dampingScale, (v) => `${v.toFixed(2)}x`, (v) => {
-    activeSynth.dampingScale = v;
-    bridge.setParam('dampingScale', v);
-  }, undefined, { tooltip: TIP_DICT[lang].damping });
-  const brightCtl = createSliderField(t('lblBrightness', lang), 0, 1, 0.01, activeSynth.brightness, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.brightness = v;
-    bridge.setParam('brightness', v);
-  });
-  const strikeAngleCtl = createSliderField(
-    t('lblStrikeAngle', lang),
-    0,
-    85,
-    1,
-    activeSynth.strikeAngle ?? 12,
-    (v) => `${Math.round(v)}°`,
-    (v) => {
-      activeSynth.strikeAngle = v;
-      bridge.setParam('strikeAngle', v);
-      syncExciterVisual();
-    }
-  );
-  const surfaceTextureCtl = createSliderField(
-    t('lblSurfaceTexture', lang),
-    0,
-    1,
-    0.01,
-    activeSynth.surfaceTexture ?? 0.45,
-    (v) => `${Math.round(v * 100)}%`,
-    (v) => {
-      activeSynth.surfaceTexture = v;
-      bridge.setParam('surfaceTexture', v);
-    }
-  );
-  secExc.body.append(
-    physicsModeToggle.el,
-    pitchToggle.el,
-    hardnessCtl.el,
-    bowAngleCtl.el,
-    strikeAngleCtl.el,
-    surfaceTextureCtl.el,
-    dampingCtl.el,
-    brightCtl.el
-  );
-
-  const secStr = makeAccordionSection(rightDrawer, t('secCoupling', lang));
-
-  const strMixCtl = createSliderField(t('lblStrCoupling', lang), 0, 1, 0.01, activeSynth.stringMix, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.stringMix = v;
-    bridge.setParam('stringMix', v);
-  });
-  const inhumCtl = createSliderField(t('lblInharmonicity', lang), 0, 1, 0.01, activeSynth.inharmonicity ?? 0.25, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.inharmonicity = v;
-    bridge.setParam('inharmonicity', v);
-  }, undefined, { tooltip: TIP_DICT[lang].inharmonicity });
-  const detuneCtl = createSliderField(t('lblDetune', lang), 0, 1, 0.01, activeSynth.unisonDetune, (v) => `${(v * 6).toFixed(1)} ct`, (v) => {
-    activeSynth.unisonDetune = v;
-    bridge.setParam('unisonDetune', v);
-  });
-  secStr.body.append(strMixCtl.el, inhumCtl.el, detuneCtl.el);
-
-  const secRad = makeAccordionSection(rightDrawer, t('secOutput', lang));
-
-  const nonlinCtl = createSliderField(t('lblShimmer', lang), 0, 1, 0.01, activeSynth.nonlinearity, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.nonlinearity = v;
-    bridge.setParam('nonlinearity', v);
-  }, undefined, { tooltip: TIP_DICT[lang].shimmer });
-  const stereoWidthCtl = createSliderField(t('lblStereoWidth', lang), 0, 1.5, 0.01, activeSynth.stereoWidth, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.stereoWidth = v;
-    bridge.setParam('stereoWidth', v);
-  });
-  const gainCtl = createSliderField(t('lblMaster', lang), 0, 1.4, 0.01, activeSynth.masterGain, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.masterGain = v;
-    bridge.setParam('masterGain', v);
-  });
-  const rollCtl = createSliderField(t('lblRollRate', lang), 0, 18, 0.1, activeSynth.rollRate ?? 0, (v) => (v <= 0 ? t('rollSingle', lang) : `${v.toFixed(1)} Hz`), (v) => {
-    activeSynth.rollRate = v;
-    bridge.setParam('rollRate', v);
-  });
-  const micDistCtl = createSliderField(t('lblMicDist', lang), 0.25, 3.0, 0.05, activeSpec.micDistanceRatio ?? 1.0, (v) => `${v.toFixed(2)}x`, (v) => {
-    activeSpec.micDistanceRatio = v;
-    viewport.setMicConfig(v, activeSpec.micAngleDeg ?? 35.0, activeSpec.micHeightRatio ?? 0.75);
-  }, () => triggerFemSolve());
-  const micAngCtl = createSliderField(t('lblMicAngle', lang), 0, 90, 1, activeSpec.micAngleDeg ?? 35.0, (v) => `${Math.round(v)}°`, (v) => {
-    activeSpec.micAngleDeg = v;
-    viewport.setMicConfig(activeSpec.micDistanceRatio ?? 1.0, v, activeSpec.micHeightRatio ?? 0.75);
-  }, () => triggerFemSolve());
-  const roomSel = makeSelect(t('lblRoomType', lang), ROOM_TYPES, activeSynth.roomType ?? 2, (v) => {
-    activeSynth.roomType = v;
-    bridge.setParam('roomType', v);
-    viewport.setRoomConfig(v, activeSynth.roomSize ?? 1.0, activeSynth.roomMix ?? 0.28);
-  });
-  const roomMixCtl = createSliderField(t('lblRoomMix', lang), 0, 1, 0.01, activeSynth.roomMix ?? 0.28, (v) => `${Math.round(v * 100)}%`, (v) => {
-    activeSynth.roomMix = v;
-    bridge.setParam('roomMix', v);
-    viewport.setRoomConfig(activeSynth.roomType ?? 2, activeSynth.roomSize ?? 1.0, v);
-  });
-  const roomSizeCtl = createSliderField(t('lblRoomSize', lang), 0.5, 2.0, 0.05, activeSynth.roomSize ?? 1.0, (v) => `${v.toFixed(2)}x`, (v) => {
-    activeSynth.roomSize = v;
-    bridge.setParam('roomSize', v);
-    viewport.setRoomConfig(activeSynth.roomType ?? 2, v, activeSynth.roomMix ?? 0.28);
-  });
-  secRad.body.append(nonlinCtl.el, stereoWidthCtl.el, roomSel.field, roomMixCtl.el, roomSizeCtl.el, micDistCtl.el, micAngCtl.el, rollCtl.el, gainCtl.el);
-
-  // Corpus-style 3D Physical Resonator FX section
+  // Corpus-style 3D Physical Resonator FX section (shown only in FormantForge FX plugin)
   const secFx = makeAccordionSection(rightDrawer, t('secResonatorFx', lang), !isFxPlugin);
+  secFx.head.hidden = !isFxPlugin;
+  secFx.body.hidden = !isFxPlugin;
+  if (isFxPlugin) {
+    rightDrawer.prepend(secFx.head, secFx.body);
+  }
   let fxActive = isFxPlugin;
   let fxSrcMode: 'off' | 'drums' | 'file' = 'off';
 
@@ -1747,7 +2551,9 @@ async function bootstrap(): Promise<void> {
     (v) => {
       activeSynth.fxMix = v;
       bridge.setParam('fxMix', v);
-    }
+    },
+    undefined,
+    paramGestures('fxMix')
   );
   const fxDriveCtl = createSliderField(
     t('lblFxDrive', lang),
@@ -1759,7 +2565,9 @@ async function bootstrap(): Promise<void> {
     (v) => {
       activeSynth.fxInputGain = v;
       bridge.setParam('fxInputGain', v);
-    }
+    },
+    undefined,
+    paramGestures('fxInputGain')
   );
   const fxHpfCtl = createSliderField(
     t('lblFxHpf', lang),
@@ -1771,7 +2579,9 @@ async function bootstrap(): Promise<void> {
     (v) => {
       activeSynth.fxInputHpf = v;
       bridge.setParam('fxInputHpf', v);
-    }
+    },
+    undefined,
+    paramGestures('fxInputHpf')
   );
 
   const fxSourceWrap = document.createElement('div');
@@ -1856,9 +2666,7 @@ async function bootstrap(): Promise<void> {
     widthCtl.setDefault(activeSpec.widthM);
     thickCtl.setDefault(activeSpec.thicknessM);
     archCtl.setDefault(
-      activeSpec.bodyType === 0 || activeSpec.bodyType === 3 || activeSpec.bodyType === 7 || activeSpec.bodyType === 8
-        ? activeSpec.archHeightM / 0.05
-        : activeSpec.undercutDepth
+      isShellArchBody(activeSpec.bodyType) ? activeSpec.archHeightM / 0.05 : activeSpec.undercutDepth
     );
     waistCtl.setDefault(activeSpec.waistCurve ?? 0.56);
     taperCtl.setDefault(activeSpec.edgeTaperRatio ?? 1.0);
@@ -1875,9 +2683,9 @@ async function bootstrap(): Promise<void> {
     strGaugeCtl.setDefault(activeSpec.stringGaugeMm ?? 0.65);
     strTensionCtl.setDefault(activeSpec.stringTensionN ?? 75);
     hardnessCtl.setDefault(activeSynth.hammerHardness);
-    strikeAngleCtl.setDefault(activeSynth.strikeAngle ?? 12);
     surfaceTextureCtl.setDefault(activeSynth.surfaceTexture ?? 0.45);
     dampingCtl.setDefault(activeSynth.dampingScale);
+    handDampingCtl.setDefault(activeSynth.handDamping ?? 0);
     brightCtl.setDefault(activeSynth.brightness);
     strMixCtl.setDefault(activeSynth.stringMix);
     inhumCtl.setDefault(activeSynth.inharmonicity);
@@ -1885,7 +2693,6 @@ async function bootstrap(): Promise<void> {
     nonlinCtl.setDefault(activeSynth.nonlinearity);
     stereoWidthCtl.setDefault(activeSynth.stereoWidth);
     roomMixCtl.setDefault(activeSynth.roomMix ?? 0.28);
-    roomSizeCtl.setDefault(activeSynth.roomSize ?? 1.0);
     rollCtl.setDefault(activeSynth.rollRate ?? 0);
     gainCtl.setDefault(activeSynth.masterGain);
     fxMixCtl.setDefault(activeSynth.fxMix ?? 0.65);
@@ -1894,23 +2701,20 @@ async function bootstrap(): Promise<void> {
   };
 
   const syncAllControls = () => {
-    syncBodySelectValue(activeSpec.bodyType);
-    bcSel.select.value = String(activeSpec.boundary);
+    presetBrowser.setCurrentSpecMeta(activeSpec.bodyType, activeSpec.materialId);
     lengthCtl.setValue(activeSpec.lengthM);
     widthCtl.setValue(activeSpec.widthM);
     thickCtl.setValue(activeSpec.thicknessM);
     archCtl.setValue(
-      activeSpec.bodyType === 0 || activeSpec.bodyType === 3 || activeSpec.bodyType === 7 || activeSpec.bodyType === 8 || activeSpec.bodyType === 9
-        ? activeSpec.archHeightM / 0.05
-        : activeSpec.undercutDepth
+      isShellArchBody(activeSpec.bodyType) ? activeSpec.archHeightM / 0.05 : activeSpec.undercutDepth
     );
-    kneadBtn.hidden = ![0, 3, 7, 8, 9].includes(activeSpec.bodyType);
     workshopPanel.syncFromSpec(activeSpec);
     waistCtl.setValue(activeSpec.waistCurve ?? 0.56);
     taperCtl.setValue(activeSpec.edgeTaperRatio ?? 1.0);
     ribCountCtl.setValue(activeSpec.ribCount);
     ribStiffCtl.setValue(activeSpec.ribStiffnessScale);
-    matSel.select.value = String(activeSpec.materialId);
+    syncGeometryControlsForBodyType(activeSpec.bodyType);
+    bcSel.select.value = String(activeSpec.boundary);
     youngsCtl.setValue(activeSpec.youngsModulusGPa);
     densityCtl.setValue(activeSpec.densityKgM3);
     poissonCtl.setValue(activeSpec.poissonRatio ?? 0.33);
@@ -1919,12 +2723,15 @@ async function bootstrap(): Promise<void> {
     updatePhysicsPill();
     cavityToggle.cb.checked = activeSpec.cavityEnabled;
     stringNetToggle.cb.checked = activeSpec.stringsEnabled;
+    addStringsToggle.cb.checked = activeSpec.stringsEnabled;
     strMatSel.select.value = String(activeSpec.stringMaterial ?? 0);
     strCountCtl.setValue(activeSpec.stringCount ?? 12);
     strGaugeCtl.setValue(activeSpec.stringGaugeMm ?? 0.65);
     strTensionCtl.setValue(activeSpec.stringTensionN ?? 75);
     viewport.setStringAppearance(activeSpec.stringMaterial ?? 0, activeSpec.stringGaugeMm ?? 0.65);
+    viewport.setBoundary(activeSpec.boundary);
     syncBridgeDimming();
+    syncStringSectionVisibility();
     syncBridgePadVisual(activeSpec.bridgeU, activeSpec.bridgeV);
     viewport.setBridgeUv(activeSpec.bridgeU, activeSpec.bridgeV, activeSpec.stringsEnabled);
     micDistCtl.setValue(activeSpec.micDistanceRatio ?? 1.0);
@@ -1933,6 +2740,7 @@ async function bootstrap(): Promise<void> {
 
     syncExciterAvailability();
     physicsModeToggle.cb.checked = Boolean(activeSynth.physicsMode);
+    syncPhysicsModeUi();
     pitchToggle.cb.checked = activeSynth.pitchTracked;
     samplerRootCtl.setValue(activeSynth.samplerRoot ?? 60);
     samplerAttackCtl.setValue(activeSynth.samplerAttack ?? 0.004);
@@ -1940,19 +2748,30 @@ async function bootstrap(): Promise<void> {
     samplerLoopToggle.cb.checked = Boolean(activeSynth.samplerLoop);
     syncPlayModeUi();
     hardnessCtl.setValue(activeSynth.hammerHardness);
-    strikeAngleCtl.setValue(activeSynth.strikeAngle ?? 12);
     surfaceTextureCtl.setValue(activeSynth.surfaceTexture ?? 0.45);
     dampingCtl.setValue(activeSynth.dampingScale);
+    handDampingCtl.setValue(activeSynth.handDamping ?? 0);
+    viewport.setHandDamping(activeSynth.handDamping ?? 0);
     brightCtl.setValue(activeSynth.brightness);
     strMixCtl.setValue(activeSynth.stringMix);
     inhumCtl.setValue(activeSynth.inharmonicity);
     detuneCtl.setValue(activeSynth.unisonDetune);
     nonlinCtl.setValue(activeSynth.nonlinearity);
     stereoWidthCtl.setValue(activeSynth.stereoWidth);
-    roomSel.select.value = String(activeSynth.roomType ?? 2);
+    exciterDirPad.setValue(activeSynth.strikeAzimuth ?? 0, activeSynth.strikeAngle ?? 12);
     roomMixCtl.setValue(activeSynth.roomMix ?? 0.28);
-    roomSizeCtl.setValue(activeSynth.roomSize ?? 1.0);
-    viewport.setRoomConfig(activeSynth.roomType ?? 2, activeSynth.roomSize ?? 1.0, activeSynth.roomMix ?? 0.28);
+    roomSpacePad.setState(
+      activeSynth.roomType ?? 2,
+      activeSynth.roomSize ?? 1.0,
+      activeSynth.roomDecay ?? 0.45,
+      activeSynth.roomMix ?? 0.28
+    );
+    viewport.setRoomConfig(
+      activeSynth.roomType ?? 2,
+      activeSynth.roomSize ?? 1.0,
+      activeSynth.roomMix ?? 0.28,
+      activeSynth.roomDecay ?? 0.45
+    );
     rollCtl.setValue(activeSynth.rollRate ?? 0);
     gainCtl.setValue(activeSynth.masterGain);
     fxMixCtl.setValue(activeSynth.fxMix ?? 0.65);
@@ -1962,15 +2781,41 @@ async function bootstrap(): Promise<void> {
 
   if (bridge.onSolvedFromHost) {
     bridge.onSolvedFromHost((bundle) => {
+      if (bundle.error) {
+        applySolvedBundle(bundle, hudName.textContent || 'Instrument');
+        return;
+      }
       if (bundle.bodyType != null) {
         activeSpec.bodyType = bundle.bodyType;
-        syncBodySelectValue(bundle.bodyType);
       }
       if (bundle.materialId != null) {
         activeSpec.materialId = bundle.materialId;
-        matSel.select.value = String(bundle.materialId);
       }
+      if (bundle.boundary != null) {
+        activeSpec.boundary = bundle.boundary;
+      }
+      presetBrowser.setCurrentSpecMeta(activeSpec.bodyType, activeSpec.materialId);
+      syncGeometryControlsForBodyType(activeSpec.bodyType);
+      syncStringSectionVisibility();
       applySolvedBundle(bundle, bundle.presetName || hudName.textContent || 'Instrument');
+    });
+  }
+
+  if (bridge.onHostParamSync) {
+    bridge.onHostParamSync((patch) => {
+      activeSynth = { ...activeSynth, ...patch };
+      syncAllControls();
+    });
+  }
+
+  if (bridge.onHostSpecSync) {
+    bridge.onHostSpecSync((hostSpec) => {
+      activeSpec = { ...activeSpec, ...hostSpec };
+      if (!hostSpec.lathe) delete activeSpec.lathe;
+      if (!hostSpec.outline) delete activeSpec.outline;
+      customMeshCache = null;
+      syncAllControls();
+      syncPresetDefaults();
     });
   }
 
@@ -2098,7 +2943,7 @@ async function bootstrap(): Promise<void> {
     syncAllControls();
     syncDrawerVisibilityForWorkspace();
     if (!isCompact()) {
-      shellEl.classList.remove('perform-mode', 'hide-left', 'hide-right');
+      shellEl.classList.remove('hide-right');
     } else {
       closeSheets();
     }
@@ -2112,8 +2957,11 @@ async function bootstrap(): Promise<void> {
     void runWorkshopSolve(false, hudName.textContent || 'Workshop Outline');
   };
 
-  onExitWorkshop = (target) => {
-    workspaceMode = target;
+  // Reserved for v2.x Workshop reactivation
+  void onEnterWorkshop;
+
+  onExitWorkshop = () => {
+    workspaceMode = 'studio';
     stopAutoStrikeLoop();
     spectrum.setGhostFrequencies(null);
     viewport.setWorkshopSolving(false);
@@ -2133,78 +2981,41 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Category strip + Visual Preset Browser + Unified Instrument Selector
-  const catDefs: Array<{ id: InstrumentCategory; key: I18nKey }> = [
-    { id: 'all', key: 'catAll' },
-    { id: 'everyday', key: 'catEveryday' },
-    { id: 'strings', key: 'catStrings' },
-    { id: 'percussion', key: 'catPercussion' },
-    { id: 'winds', key: 'catWinds' },
-    { id: 'exotic', key: 'catExotic' }
-  ];
-  const catBtns = new Map<InstrumentCategory, HTMLButtonElement>();
-
-  const setActiveCategory = (cat: InstrumentCategory) => {
-    activeCategory = cat;
-    catBtns.forEach((b, id) => b.classList.toggle('active', id === cat));
-    renderInstrumentOptions();
+  // Wire Workbench Popover deferred handlers
+  handleSelectPresetKey = (key) => {
+    librarySel.value = key;
+    librarySel.dispatchEvent(new Event('change'));
   };
-
-  const presetBrowser = new PresetBrowser(instNavEl, document.body, {
-    onSelect: (key) => {
-      librarySel.value = key;
-      librarySel.dispatchEvent(new Event('change'));
-    },
-    onCategoryChange: (cat) => setActiveCategory(cat),
-    onImportMesh: () => (isTrialLocked() ? openTrialModal() : meshInput.click())
-  });
-  const pbTriggerEl = document.getElementById('preset-trigger-btn');
-  if (pbTriggerEl) instNavEl.insertBefore(pbTriggerEl, nextInstBtn);
+  handleImportMeshClick = () => (isTrialLocked() ? openTrialModal() : meshInput.click());
 
   const renderInstrumentOptions = () => {
     librarySel.innerHTML = '';
-    const filtered = unifiedCatalog.filter((e) => {
-      if (activeCategory === 'all') return true;
-      if (activeCategory === 'exotic') return e.isExotic;
-      return e.category === activeCategory;
-    });
-
-    if (filtered.length === 0) {
+    if (unifiedCatalog.length === 0) {
       const o = document.createElement('option');
       o.value = '';
       o.textContent = t('selectInstrument', lang);
       librarySel.appendChild(o);
     } else {
-      for (const item of filtered) {
+      for (const item of unifiedCatalog) {
         const o = document.createElement('option');
         o.value = item.key;
         o.textContent = item.locked ? `${item.name}${t('trialLockedOption', lang)}` : item.name;
         librarySel.appendChild(o);
       }
-      if (filtered.some((i) => i.key === selectedInstrumentKey)) {
+      if (unifiedCatalog.some((i) => i.key === selectedInstrumentKey)) {
         librarySel.value = selectedInstrumentKey;
       }
     }
     librarySel.disabled = false;
-    presetBrowser.setCatalog(unifiedCatalog as PresetCatalogItem[], selectedInstrumentKey, activeCategory);
+    presetBrowser.setCatalog(unifiedCatalog as PresetCatalogItem[], selectedInstrumentKey);
   };
-
-  for (const c of catDefs) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `ff-cat-btn${c.id === activeCategory ? ' active' : ''}`;
-    btn.textContent = t(c.key, lang);
-    btn.addEventListener('click', () => setActiveCategory(c.id));
-    catBtns.set(c.id, btn);
-    categoryStrip.appendChild(btn);
-  }
 
   const selectPreset = async (idx: number) => {
     const p = presets[idx];
     if (!p) return;
     selectedInstrumentKey = p.slug;
     customMeshCache = null;
-    activeSpec = { ...p.spec };
+    activeSpec = { ...p.spec, presetName: p.name };
     activeSynth = { ...p.synth };
     lastCapture = null;
     syncAllControls();
@@ -2234,8 +3045,7 @@ async function bootstrap(): Promise<void> {
         const convBundle = await bridge.solveSpec(activeSpec);
         if (convSeq === femSolveSeq) applySolvedBundle(convBundle, p.name);
       } else {
-        onExitWorkshop('lab');
-        openLeft();
+        onExitWorkshop();
         syncDrawerButtons();
       }
     }
@@ -2245,18 +3055,21 @@ async function bootstrap(): Promise<void> {
     parsed: { name?: string; slug?: string; spec?: Partial<InstrumentSpecJson>; synth?: Partial<SynthParamsJson> },
     fallbackName: string
   ) => {
+    const resolvedName = parsed.name || fallbackName;
     customMeshCache = null;
     if (parsed.spec) {
-      activeSpec = { ...activeSpec, ...parsed.spec };
+      activeSpec = { ...activeSpec, ...parsed.spec, presetName: resolvedName };
       if (!parsed.spec.lathe) delete activeSpec.lathe;
       if (!parsed.spec.outline) delete activeSpec.outline;
+    } else {
+      activeSpec.presetName = resolvedName;
     }
     if (parsed.synth) activeSynth = { ...activeSynth, ...parsed.synth };
     syncAllControls();
     syncPresetDefaults();
     bridge.applyAllParams(activeSynth);
     presetBrowser.setActiveKey(selectedInstrumentKey);
-    triggerFemSolve(parsed.name || fallbackName);
+    triggerFemSolve(resolvedName);
   };
 
   // Instrument < / > Stepper
@@ -2282,31 +3095,71 @@ async function bootstrap(): Promise<void> {
     synth: SynthParamsJson;
     name: string;
     key: string;
+    customMesh?: { bytes: Uint8Array; filename: string } | null;
   }
   const abSlots: { A: AbSnapshot | null; B: AbSnapshot | null } = { A: null, B: null };
   let activeAbSlot: 'A' | 'B' = 'A';
-  const updateAbButtonUi = () => {
-    abBtn.textContent = `${t('abBtn', lang)} [${activeAbSlot}]`;
-    abBtn.classList.toggle('active', activeAbSlot === 'B');
+  const persistCompareSlotsToHost = () => {
+    if (!bridge.saveCompareSlots) return;
+    try {
+      const stripBinary = (s: AbSnapshot | null) =>
+        s ? { spec: s.spec, synth: s.synth, name: s.name, key: s.key } : null;
+      bridge.saveCompareSlots(
+        JSON.stringify({ activeSlot: activeAbSlot, A: stripBinary(abSlots.A), B: stripBinary(abSlots.B) })
+      );
+    } catch {
+      /* ignore */
+    }
   };
-  abBtn.addEventListener('click', () => {
-    const snap: AbSnapshot = {
-      spec: { ...activeSpec },
-      synth: { ...activeSynth },
-      name: hudName.textContent || 'Custom Instrument',
-      key: selectedInstrumentKey
-    };
-    abSlots[activeAbSlot] = snap;
-    const targetSlot: 'A' | 'B' = activeAbSlot === 'A' ? 'B' : 'A';
+  if (initData.compareSlotsJson) {
+    try {
+      const parsedCmp = JSON.parse(initData.compareSlotsJson) as {
+        activeSlot?: 'A' | 'B';
+        A?: AbSnapshot | null;
+        B?: AbSnapshot | null;
+      };
+      if (parsedCmp && typeof parsedCmp === 'object') {
+        if (parsedCmp.A) abSlots.A = parsedCmp.A;
+        if (parsedCmp.B) abSlots.B = parsedCmp.B;
+        if (parsedCmp.activeSlot === 'A' || parsedCmp.activeSlot === 'B') activeAbSlot = parsedCmp.activeSlot;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  const updateAbButtonUi = () => {
+    abSlotABtn.classList.toggle('active', activeAbSlot === 'A');
+    abSlotBBtn.classList.toggle('active', activeAbSlot === 'B');
+    abSlotABtn.setAttribute('data-tip', t('abSlotATip', lang));
+    abSlotBBtn.setAttribute('data-tip', t('abSlotBTip', lang));
+    abCopyBtn.setAttribute('data-tip', activeAbSlot === 'A' ? t('abCopyToB', lang) : t('abCopyToA', lang));
+  };
+  updateAbButtonUi();
+
+  const captureCurrentAbSnapshot = (): AbSnapshot => ({
+    spec: { ...activeSpec },
+    synth: { ...activeSynth },
+    name: hudName.textContent || 'Custom Instrument',
+    key: selectedInstrumentKey,
+    customMesh: customMeshCache
+  });
+
+  const switchAbSlot = (targetSlot: 'A' | 'B') => {
+    if (targetSlot === activeAbSlot) return;
+    const curSnap = captureCurrentAbSnapshot();
+    abSlots[activeAbSlot] = curSnap;
     if (!abSlots[targetSlot]) {
       abSlots[targetSlot] = {
-        spec: { ...activeSpec },
-        synth: { ...activeSynth },
-        name: snap.name,
-        key: snap.key
+        spec: { ...curSnap.spec },
+        synth: { ...curSnap.synth },
+        name: curSnap.name,
+        key: curSnap.key,
+        customMesh: curSnap.customMesh
       };
       activeAbSlot = targetSlot;
       updateAbButtonUi();
+      persistCompareSlotsToHost();
+      showToast(`${t('toastAbSaved', lang)} [${targetSlot}]`);
       return;
     }
     const restore = abSlots[targetSlot]!;
@@ -2314,26 +3167,30 @@ async function bootstrap(): Promise<void> {
     selectedInstrumentKey = restore.key;
     activeSpec = { ...restore.spec };
     activeSynth = { ...restore.synth };
+    customMeshCache = restore.customMesh ?? null;
     syncAllControls();
     bridge.applyAllParams(activeSynth);
     triggerFemSolve(restore.name);
     updateAbButtonUi();
-  });
+    persistCompareSlotsToHost();
+    showToast(`${t('toastAbRestored', lang)} [${targetSlot}]`);
+  };
 
-  // Physical Micro-Variation (Mutate)
-  mutateBtn.addEventListener('click', () => {
-    const jitter = (val: number, frac: number, lo: number, hi: number) =>
-      Math.max(lo, Math.min(hi, val * (1 + (Math.random() * 2 - 1) * frac)));
-    activeSpec.lengthM = jitter(activeSpec.lengthM, 0.05, 0.14, 1.8);
-    activeSpec.thicknessM = jitter(activeSpec.thicknessM, 0.06, 0.003, 0.05);
-    activeSpec.youngsModulusGPa = jitter(activeSpec.youngsModulusGPa, 0.05, 1.0, 1150.0);
-    activeSpec.densityKgM3 = jitter(activeSpec.densityKgM3, 0.05, 200.0, 22000.0);
-    activeSpec.anisotropyRatio = jitter(activeSpec.anisotropyRatio, 0.06, 0.04, 1.0);
-    activeSynth.brightness = jitter(activeSynth.brightness, 0.07, 0.05, 1.0);
-    activeSynth.dampingScale = jitter(activeSynth.dampingScale, 0.07, 0.15, 2.8);
-    syncAllControls();
-    bridge.applyAllParams(activeSynth);
-    triggerFemSolve();
+  abSlotABtn.addEventListener('click', () => switchAbSlot('A'));
+  abSlotBBtn.addEventListener('click', () => switchAbSlot('B'));
+  abCopyBtn.addEventListener('click', () => {
+    const snap = captureCurrentAbSnapshot();
+    abSlots[activeAbSlot] = snap;
+    const otherSlot: 'A' | 'B' = activeAbSlot === 'A' ? 'B' : 'A';
+    abSlots[otherSlot] = {
+      spec: { ...snap.spec },
+      synth: { ...snap.synth },
+      name: snap.name,
+      key: snap.key,
+      customMesh: snap.customMesh
+    };
+    persistCompareSlotsToHost();
+    showToast(`${t('toastAbCopied', lang)} [${otherSlot}]`);
   });
 
   const refreshLockStates = () => {
@@ -2355,6 +3212,7 @@ async function bootstrap(): Promise<void> {
         slug: p.slug,
         name: p.name,
         category: cls.category,
+        shapeFamily: cls.shapeFamily,
         isExotic: cls.isExotic,
         locked: lockedNow && !TRIAL_ALLOWED_SLUGS.has(p.slug),
         source: { kind: 'preset', index: idx }
@@ -2373,6 +3231,7 @@ async function bootstrap(): Promise<void> {
             slug: e.slug,
             name: e.name,
             category: cls.category,
+            shapeFamily: cls.shapeFamily,
             isExotic: cls.isExotic,
             locked: lockedNow && !TRIAL_ALLOWED_SLUGS.has(e.slug),
             source: { kind: 'file', file: e.file }
@@ -2387,8 +3246,10 @@ async function bootstrap(): Promise<void> {
     renderInstrumentOptions();
   };
 
-  const openTrialModal = () => {
+  const openTrialModal = (fromSettings = false) => {
     activeModalKind = 'trial';
+    modalBackHandler = fromSettings ? () => openSettingsModal() : null;
+    modalBackBtn.hidden = !fromSettings;
     modalTitle.textContent = t('trialTitle', lang);
     modalBody.innerHTML = '';
 
@@ -2476,7 +3337,7 @@ async function bootstrap(): Promise<void> {
     modalActions.hidden = true;
     modalBackdrop.hidden = false;
   };
-  trialBadgeBtn.addEventListener('click', openTrialModal);
+  trialBadgeBtn.addEventListener('click', () => openTrialModal(false));
 
   librarySel.addEventListener('change', async () => {
     const key = librarySel.value;
@@ -2497,7 +3358,7 @@ async function bootstrap(): Promise<void> {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         applyInstrumentJson(await resp.json(), item.name);
       } catch (err) {
-        hudStats.textContent = `Library error: ${String(err)}`;
+        console.warn('Library error:', err);
       }
     }
   });
@@ -2512,7 +3373,7 @@ async function bootstrap(): Promise<void> {
       applyInstrumentJson(parsed, file.name);
       closeModal();
     } catch (err) {
-      hudStats.textContent = `JSON error: ${String(err)}`;
+      console.warn('JSON error:', err);
     }
     ffinstInput.value = '';
   });
@@ -2527,6 +3388,12 @@ async function bootstrap(): Promise<void> {
     const bytes = new Uint8Array(await file.arrayBuffer());
     customMeshCache = { bytes, filename: file.name };
     selectedInstrumentKey = '';
+    activeSpec.bodyType = 5;
+    activeSpec.stringsEnabled = false;
+    activeSynth.stringMix = 0.0;
+    bridge.setParam('stringMix', 0.0);
+    activeSpec.presetName = file.name;
+    syncAllControls();
     presetBrowser.setActiveKey('');
     triggerFemSolve(file.name);
     closeModal();
@@ -2599,6 +3466,8 @@ async function bootstrap(): Promise<void> {
       return;
     }
     activeModalKind = 'save';
+    modalBackHandler = null;
+    modalBackBtn.hidden = true;
     modalTitle.textContent = t('saveTitle', lang);
 
     const defaultName = hudName.textContent || 'Custom Instrument';
@@ -2633,12 +3502,6 @@ async function bootstrap(): Promise<void> {
     });
 
     modalActions.innerHTML = '';
-    const backAction = document.createElement('button');
-    backAction.type = 'button';
-    backAction.className = 'ff-btn';
-    backAction.textContent = t('btnBack', lang);
-    backAction.addEventListener('click', closeModal);
-
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'ff-btn active';
@@ -2648,7 +3511,7 @@ async function bootstrap(): Promise<void> {
       copyBtn.textContent = t('btnCopied', lang);
       window.setTimeout(() => (copyBtn.textContent = t('btnCopyJson', lang)), 1400);
     });
-    modalActions.append(backAction, copyBtn);
+    modalActions.append(copyBtn);
 
     if (bridge.backendKind === 'browser-wasm') {
       const dlBtn = document.createElement('button');
@@ -2673,49 +3536,13 @@ async function bootstrap(): Promise<void> {
   };
   saveBtn.addEventListener('click', openSaveModal);
 
-  // Help Modal
+  // Interactive Step-by-Step Tutorials Modal
   const openHelpModal = () => {
     activeModalKind = 'help';
-    modalTitle.textContent = t('helpTitle', lang);
-    const items = HELP_ITEMS[lang];
-    const grid = document.createElement('div');
-    grid.className = 'ff-help-grid';
-    for (const it of items) {
-      const card = document.createElement('div');
-      card.className = 'ff-help-card';
-      card.innerHTML = `<div class="ff-help-card-title"></div><div class="ff-help-card-desc"></div>`;
-      card.querySelector('.ff-help-card-title')!.textContent = it.title;
-      card.querySelector('.ff-help-card-desc')!.textContent = it.desc;
-      grid.appendChild(card);
-    }
-    modalBody.innerHTML = '';
-    modalBody.appendChild(grid);
-    modalActions.innerHTML = '';
-    const backBtn = document.createElement('button');
-    backBtn.type = 'button';
-    backBtn.className = 'ff-btn active';
-    backBtn.textContent = t('btnClose', lang);
-    backBtn.addEventListener('click', closeModal);
-    modalActions.appendChild(backBtn);
-    modalActions.hidden = false;
-    modalBackdrop.hidden = false;
+    modalBackHandler = null;
+    modalBackBtn.hidden = true;
+    tutorialModal.open(lang, modalTitle, modalBody, modalActions, modalBackdrop, closeModal);
   };
-  const openVerifyModal = () => {
-    activeModalKind = 'verify';
-    modalTitle.textContent = t('verifyModalTitle', lang);
-    const summary = describeVerificationStatus(activeSpec, customMeshCache !== null, lang);
-    abxController.renderInto(modalBody, summary, lang);
-    modalActions.innerHTML = '';
-    const closeAction = document.createElement('button');
-    closeAction.type = 'button';
-    closeAction.className = 'ff-btn active';
-    closeAction.textContent = t('btnClose', lang);
-    closeAction.addEventListener('click', closeModal);
-    modalActions.appendChild(closeAction);
-    modalActions.hidden = false;
-    modalBackdrop.hidden = false;
-  };
-  hudVerifyBtn.addEventListener('click', openVerifyModal);
 
   helpBtn.addEventListener('click', openHelpModal);
 
@@ -2727,72 +3554,56 @@ async function bootstrap(): Promise<void> {
     lang = newLang;
     saveLang(newLang);
 
-    labBtn.innerHTML = `${iconSvg('lab', 13)} <span>${t('modeLab', lang)}</span>`;
-    performBtn.innerHTML = `${iconSvg('perform', 13)} <span>${t('modePerform', lang)}</span>`;
-    workshopBtn.innerHTML = `${iconSvg('workshop', 13)} <span>${t('modeWorkshop', lang)}</span>`;
-    kneadBtn.title = t('kneadBtn', lang);
-    kneadBtn.setAttribute('aria-label', t('kneadBtn', lang));
     workshopPanel.setLanguage(lang);
-    catBtns.forEach((btn, id) => {
-      const def = catDefs.find((c) => c.id === id);
-      if (def) btn.textContent = t(def.key, lang);
-    });
     renderInstrumentOptions();
     updateAbButtonUi();
-    mutateBtn.textContent = t('mutateBtn', lang);
-    saveBtn.textContent = t('saveBtn', lang);
+    saveBtn.setAttribute('aria-label', t('saveTip', lang));
+    saveBtn.setAttribute('data-tip', t('saveTip', lang));
+    toggleRightBtn.setAttribute('aria-label', t('togglePanelTip', lang));
+    toggleRightBtn.setAttribute('data-tip', t('togglePanelTip', lang));
     audioBtn.textContent = t('enableAudio', lang);
     trialBadgeBtn.textContent = t('trialBadge', lang);
     prevInstBtn.title = t('prevInst', lang);
     nextInstBtn.title = t('nextInst', lang);
     presetBrowser.setLanguage(lang);
-    vpVisBtns.material.textContent = t('visModePbr', lang);
-    vpVisBtns.material.title = t('visModePbrTip', lang);
-    vpVisBtns.heatmap.textContent = t('visModePhase', lang);
-    vpVisBtns.heatmap.title = t('visModePhaseTip', lang);
-    vpVisBtns.chladni.textContent = t('visModeChladni', lang);
-    vpVisBtns.chladni.title = t('visModeChladniTip', lang);
-    vpVisBtns.xray.textContent = t('visModeWire', lang);
-    vpVisBtns.xray.title = t('visModeWireTip', lang);
-    vpRadBtn.textContent = t('radLobeBtn', lang);
-    vpRadBtn.title = t('radLobeTip', lang);
-    vpMicBtn.textContent = t('micDockBtn', lang);
-    vpMicBtn.title = t('micDockTip', lang);
+    const setTip = (el: HTMLElement, _tip: string, aria: string) => {
+      el.setAttribute('aria-label', aria);
+      el.setAttribute('data-tip', aria);
+    };
+    setTip(vpVisBtns.material, `${t('visModePbr', lang)} — ${t('visModePbrTip', lang)}`, t('visModePbr', lang));
+    setTip(vpVisBtns.heatmap, `${t('visModePhase', lang)} — ${t('visModePhaseTip', lang)}`, t('visModePhase', lang));
+    setTip(vpVisBtns.chladni, `${t('visModeChladni', lang)} — ${t('visModeChladniTip', lang)}`, t('visModeChladni', lang));
+    setTip(vpVisBtns.xray, `${t('visModeWire', lang)} — ${t('visModeWireTip', lang)}`, t('visModeWire', lang));
     vpDropTitle.textContent = t('dropMeshTitle', lang);
     vpDropHint.textContent = t('dropMeshHint', lang);
-    vpCamBtns.iso.textContent = t('camIsoBtn', lang);
-    vpCamBtns.iso.title = t('camIsoTip', lang);
-    vpCamBtns.top.textContent = t('camTopBtn', lang);
-    vpCamBtns.top.title = t('camTopTip', lang);
-    vpCamBtns.side.textContent = t('camSideBtn', lang);
-    vpCamBtns.side.title = t('camSideTip', lang);
-    showcaseBtn.title = t('showcaseTooltip', lang);
+    setTip(vpCamBtns.iso, `${t('camIsoBtn', lang)} — ${t('camIsoTip', lang)}`, t('camIsoBtn', lang));
+    setTip(vpCamBtns.top, `${t('camTopBtn', lang)} — ${t('camTopTip', lang)}`, t('camTopBtn', lang));
+    setTip(vpCamBtns.side, `${t('camSideBtn', lang)} — ${t('camSideTip', lang)}`, t('camSideBtn', lang));
+    syncDrawerButtons();
+    if (activeSpec.presetName) {
+      hudName.textContent = getLocalizedPresetName(selectedInstrumentKey, activeSpec.presetName, lang);
+    }
+    showcaseBtn.setAttribute('data-tip', t('showcaseTooltip', lang));
+    showcaseBtn.setAttribute('aria-label', t('showcaseTooltip', lang));
     showcaseExitBtn.textContent = t('exitShowcase', lang);
-    helpBtn.title = t('helpTooltip', lang);
-    settingsBtn.title = t('settingsTooltip', lang);
+    helpBtn.setAttribute('data-tip', t('helpTooltip', lang));
+    helpBtn.setAttribute('aria-label', t('helpTooltip', lang));
+    settingsBtn.setAttribute('data-tip', t('settingsTooltip', lang));
+    settingsBtn.setAttribute('aria-label', t('settingsTooltip', lang));
     solveBanner.textContent = t('solvingFem', lang);
-    edgeLeftBtn.title = t('toggleLeftDrawer', lang);
     edgeRightBtn.title = t('toggleRightDrawer', lang);
-    specTabModes.textContent = t('specTabModes', lang);
-    specTabWave.textContent = t('specTabWave', lang);
-    specTabBoth.textContent = t('specTabBoth', lang);
-    syncVerificationHud();
+    spectrum.setLanguage(lang);
+    document.querySelectorAll<HTMLElement>('.ff-knob-dial').forEach((d) => {
+      d.title = t('knobDialTip', lang);
+    });
+    syncPhysicsModeUi();
 
-    // Left drawer labels
-    secStruct.setTitle(t('secStructure', lang));
-    bodySel.setLang(lang, t('lblGeometry', lang));
-    syncBodySelectValue(activeSpec.bodyType);
+    // Workbench Popover (Shape & Material) labels
     bcSel.setLang(lang, t('lblBoundary', lang));
-    lengthCtl.setLabel(t('lblLength', lang));
-    widthCtl.setLabel(t('lblWidth', lang));
-    thickCtl.setLabel(t('lblThickness', lang));
-    archCtl.setLabel(t('lblArch', lang));
-    waistCtl.setLabel(t('lblWaist', lang));
-    taperCtl.setLabel(t('lblTaper', lang));
+    syncBoundaryOptionsForBody();
     ribCountCtl.setLabel(t('lblRibs', lang));
     ribStiffCtl.setLabel(t('lblRibStiff', lang));
-    secMat.setTitle(t('secMaterial', lang));
-    matSel.setLang(lang, t('lblMaterial', lang));
+    syncGeometryControlsForBodyType(activeSpec.bodyType);
     youngsCtl.setLabel(t('lblYoungs', lang), true);
     youngsCtl.setTooltip(TIP_DICT[lang].youngs);
     densityCtl.setLabel(t('lblDensity', lang), true);
@@ -2803,9 +3614,10 @@ async function bootstrap(): Promise<void> {
     anisoCtl.setTooltip(TIP_DICT[lang].aniso);
     lossCtl.setLabel(t('lblLoss', lang), true);
     lossCtl.setTooltip(TIP_DICT[lang].loss);
-    secCav.setTitle(t('secCavity', lang));
     cavityToggle.setLabel(t('lblHelmholtz', lang));
+    addStringsToggle.setLabel(t('wbAddStrings', lang));
     stringNetToggle.setLabel(t('lblStringBridge', lang));
+    strSpecsSummary.textContent = t('lblStringSpecsBridge', lang);
     bridgeEditToggle.setLabel(t('lblDragBridge', lang));
     xyLabel.textContent = t('lblBridgePad', lang);
     strMatSel.setLang(lang, t('lblStringMaterial', lang));
@@ -2815,9 +3627,7 @@ async function bootstrap(): Promise<void> {
 
     // Right drawer labels
     secExc.setTitle(t('secExciter', lang));
-    playModeLabel.textContent = t('lblPlayMode', lang);
-    playModeButtons.forEach((b, i) => (b.textContent = t(playModeKeys[i], lang)));
-    spatialHintEl.textContent = t('spatialHint', lang);
+    samplerTitleEl.textContent = t('lblForgeSampler', lang);
     captureBtn.textContent = t('btnCaptureSpot', lang);
     exportSampleBtn.textContent = t('btnExportSampleWav', lang);
     samplerRootCtl.setLabel(t('lblSamplerRoot', lang));
@@ -2825,23 +3635,27 @@ async function bootstrap(): Promise<void> {
     samplerReleaseCtl.setLabel(t('lblSamplerRelease', lang));
     samplerLoopToggle.setLabel(t('lblSamplerLoop', lang));
     updateSamplerStatus();
-    excButtons.forEach((b, i) => (b.textContent = t(excKeys[i], lang)));
     syncExciterAvailability();
+    exciterDirPad.setLanguage(lang);
     physicsModeToggle.setLabel(t('lblPhysicsMode', lang));
     physicsModeToggle.el.title = TIP_DICT[lang].physicsMode;
     pitchToggle.setLabel(t('lblPitchTrack', lang));
+    samplerToggle.setLabel(t('lblSamplerShort', lang));
     updateExciterLabels();
-    bowAngleCtl.setLabel(t('lblBowAngle', lang));
-    strikeAngleCtl.setLabel(t('lblStrikeAngle', lang));
-    surfaceTextureCtl.setLabel(t('lblSurfaceTexture', lang));
-    dampingCtl.setLabel(t('lblDamping', lang));
+    surfaceTextureCtl.setLabel(t('lblSurfaceTextureShort', lang));
+    dampingCtl.setLabel(t('lblDampingShort', lang));
     dampingCtl.setTooltip(TIP_DICT[lang].damping);
-    brightCtl.setLabel(t('lblBrightness', lang));
-    secStr.setTitle(t('secCoupling', lang));
-    inhumCtl.setLabel(t('lblInharmonicity', lang));
+    handDampingCtl.setLabel(t('lblHandDampingShort', lang));
+    handDampingCtl.setTooltip(TIP_DICT[lang].handDamping);
+    brightCtl.setLabel(t('lblBrightnessShort', lang));
+    inlineStringsTitle.textContent = t('secStringsBridge', lang);
+    syncStringSectionVisibility();
+    inhumCtl.setLabel(t('lblInharmonicityShort', lang));
     inhumCtl.setTooltip(TIP_DICT[lang].inharmonicity);
-    detuneCtl.setLabel(t('lblDetune', lang));
+    detuneCtl.setLabel(t('lblDetuneShort', lang));
     secRad.setTitle(t('secOutput', lang));
+    roomSpacePad.setLanguage(lang);
+    micOutputTitle.textContent = t('lblMicOutputTitle', lang);
     secFx.setTitle(t('secResonatorFx', lang));
     fxPluginNoteEl.textContent = t('fxPluginNote', lang);
     fxEnableToggle.setLabel(t('lblFxEnable', lang));
@@ -2852,17 +3666,15 @@ async function bootstrap(): Promise<void> {
     fxSrcOffBtn.textContent = t('fxSrcOff', lang);
     fxSrcDrumsBtn.textContent = t('fxSrcDrums', lang);
     fxSrcFileBtn.textContent = t('fxSrcFile', lang);
-    nonlinCtl.setLabel(t('lblShimmer', lang));
+    nonlinCtl.setLabel(t('lblShimmerShort', lang));
     nonlinCtl.setTooltip(TIP_DICT[lang].shimmer);
-    stereoWidthCtl.setLabel(t('lblStereoWidth', lang));
-    roomSel.setLang(lang, t('lblRoomType', lang));
-    roomMixCtl.setLabel(t('lblRoomMix', lang));
-    roomSizeCtl.setLabel(t('lblRoomSize', lang));
-    micDistCtl.setLabel(t('lblMicDist', lang));
-    micAngCtl.setLabel(t('lblMicAngle', lang));
-    rollCtl.setLabel(t('lblRollRate', lang));
+    stereoWidthCtl.setLabel(t('lblStereoWidthShort', lang));
+    roomMixCtl.setLabel(t('lblRoomMixShort', lang));
+    micDistCtl.setLabel(t('lblMicDistShort', lang));
+    micAngCtl.setLabel(t('lblMicAngleShort', lang));
+    rollCtl.setLabel(t('lblRollShort', lang));
     rollCtl.setValue(activeSynth.rollRate ?? 0);
-    gainCtl.setLabel(t('lblMaster', lang));
+    gainCtl.setLabel(t('lblMasterShort', lang));
 
     // Bottom dock & footer
     if (!currentHoverHeader) modeHead.textContent = t('modalFreqs', lang);
@@ -2880,6 +3692,8 @@ async function bootstrap(): Promise<void> {
 
   const openSettingsModal = () => {
     activeModalKind = 'settings';
+    modalBackHandler = null;
+    modalBackBtn.hidden = true;
     modalTitle.textContent = t('settingsTitle', lang);
     modalBody.innerHTML = '';
 
@@ -2903,39 +3717,14 @@ async function bootstrap(): Promise<void> {
     langRow.appendChild(langSeg);
     modalBody.appendChild(langRow);
 
-    // 2. Theme color swatches
-    const themeWrap = document.createElement('div');
-    themeWrap.className = 'ff-field';
-    themeWrap.innerHTML = `<div class="ff-field-row"><span class="ff-field-label">${t('lblTheme', lang)}</span></div>`;
-    const swatchRow = document.createElement('div');
-    swatchRow.className = 'ff-theme-swatches';
-    swatchRow.style.flexWrap = 'wrap';
-    for (const th of THEMES) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `ff-swatch-btn${currentTheme === th.id ? ' active' : ''}`;
-      b.innerHTML = `<span class="ff-swatch-dot" style="background:${th.swatch}"></span><span>${lang === 'ja' ? th.labelJa : th.labelEn}</span>`;
-      b.addEventListener('click', () => {
-        currentTheme = th.id;
-        applyTheme(th.id);
-        openSettingsModal();
-      });
-      swatchRow.appendChild(b);
-    }
-    themeWrap.appendChild(swatchRow);
-    modalBody.appendChild(themeWrap);
-
-    // 3. Display toggles
-    const teleToggle = makeToggle(t('lblShowTelemetry', lang), showTelemetryHud, (b) => {
-      showTelemetryHud = b;
-      hudStats.hidden = !b;
-      hudVerifyBtn.hidden = !b;
-      try { localStorage.setItem('ff-show-telemetry', b ? '1' : '0'); } catch { /* ignore */ }
-    });
+    // 2. Display & Physics toggles
     const micToggle = makeToggle(t('lblShowMics', lang), showVirtualMics, (b) => {
       syncMicVisibility(b);
     });
-    modalBody.append(teleToggle.el, micToggle.el);
+    const physNote = document.createElement('div');
+    physNote.className = 'ff-setting-note';
+    physNote.textContent = t('physicsModeDesc', lang);
+    modalBody.append(micToggle.el, physicsModeToggle.el, physNote);
 
     if (hostPlatform !== 'ios' && bridge.backendKind === 'native-host') {
       const licHead = document.createElement('div');
@@ -2961,7 +3750,7 @@ async function bootstrap(): Promise<void> {
       manageBtn.type = 'button';
       manageBtn.className = 'ff-btn ff-btn-sm';
       manageBtn.textContent = licenseStatus?.licensed ? t('licDeactivateBtn', lang) : t('licActivateBtn', lang);
-      manageBtn.addEventListener('click', openTrialModal);
+      manageBtn.addEventListener('click', () => openTrialModal(true));
       licRow.append(statusSpan, manageBtn);
       modalBody.appendChild(licRow);
     }
@@ -3003,6 +3792,9 @@ async function bootstrap(): Promise<void> {
       if (!resp.ok) return;
       const bytes = new Uint8Array(await resp.arrayBuffer());
       customMeshCache = { bytes, filename: 'bronze_bell.obj' };
+      selectedInstrumentKey = '';
+      activeSpec.bodyType = 5;
+      activeSpec.stringsEnabled = false;
       activeSpec.materialId = 1;
       activeSpec.youngsModulusGPa = 105.0;
       activeSpec.densityKgM3 = 8600;
@@ -3053,17 +3845,17 @@ async function bootstrap(): Promise<void> {
     objNote.textContent = t('objDesc', lang);
     modalBody.appendChild(objNote);
 
+    const aboutFooter = document.createElement('div');
+    aboutFooter.className = 'ff-modal-about';
+    aboutFooter.textContent = t('aboutLicenseLine', lang);
+    modalBody.appendChild(aboutFooter);
+
     modalActions.innerHTML = '';
-    const doneBtn = document.createElement('button');
-    doneBtn.type = 'button';
-    doneBtn.className = 'ff-btn active';
-    doneBtn.textContent = t('btnClose', lang);
-    doneBtn.addEventListener('click', closeModal);
-    modalActions.appendChild(doneBtn);
-    modalActions.hidden = false;
+    modalActions.hidden = true;
     modalBackdrop.hidden = false;
   };
   settingsBtn.addEventListener('click', openSettingsModal);
+  footerBrandBtn.addEventListener('click', openSettingsModal);
 
   // WebMIDI status in Footer
   const midiStatus = document.getElementById('midi-status')!;
@@ -3131,6 +3923,8 @@ async function bootstrap(): Promise<void> {
     : null;
   if (shared) {
     customMeshCache = null;
+    selectedInstrumentKey = '';
+    presetBrowser.setActiveKey('');
     activeSpec = shared.spec;
     activeSynth = shared.synth;
     syncAllControls();
@@ -3142,8 +3936,19 @@ async function bootstrap(): Promise<void> {
     if (seq === femSolveSeq) {
       applySolvedBundle(bundle, shared.name);
     }
+  } else if (bridge.backendKind === 'native-host' && initData.currentSpec && initData.currentParams) {
+    activeSpec = { ...activeSpec, ...initData.currentSpec };
+    activeSynth = { ...activeSynth, ...initData.currentParams };
+    const matchedPreset = presets.find(
+      (pr) => pr.id === activeSpec.presetId || (activeSpec.presetName && pr.name === activeSpec.presetName)
+    );
+    selectedInstrumentKey = matchedPreset ? matchedPreset.slug : '';
+    presetBrowser.setActiveKey(selectedInstrumentKey);
+    hudName.textContent = getLocalizedPresetName(selectedInstrumentKey, activeSpec.presetName || 'Custom Instrument', lang);
+    syncAllControls();
+    syncPresetDefaults();
   } else {
-    await selectPreset(0);
+    await selectPreset(presets.length > 1 ? 1 : 0);
   }
 }
 

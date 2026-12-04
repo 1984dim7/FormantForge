@@ -9,9 +9,12 @@ export class SpectrumAndModes {
   private ghostFreqs: Float32Array | null = null;
   private energy: Float32Array = new Float32Array(64);
   private waveform: Float32Array = new Float32Array(128);
-  private viewMode: SpectrumViewMode = 'modes';
+  private viewMode: SpectrumViewMode = 'both';
+  private lang: 'en' | 'ja' = 'en';
   private selectedMode: number | null = null;
   private hoverMode: number | null = null;
+  private hoverCoupling: Float32Array | null = null;
+  private waveEnvGain = 1.0;
   private hoverCb: ((text: string) => void) | null = null;
   private selectCb: ((modeIndex: number | null) => void) | null = null;
   private static readonly MIN_LOG = Math.log10(25);
@@ -86,8 +89,15 @@ export class SpectrumAndModes {
     return modeIndex >= 0 && modeIndex < this.modeFreqs.length ? this.modeFreqs[modeIndex] : null;
   }
 
+  setLanguage(lang: 'en' | 'ja'): void {
+    this.lang = lang;
+    this.canvas.title = this.hoverMode !== null ? this.modeLabel(this.hoverMode) : '';
+    this.emitHeader();
+  }
+
   private modeLabel(i: number): string {
-    return `Mode #${i} · ${this.modeFreqs[i].toFixed(1)} Hz`;
+    const prefix = this.lang === 'ja' ? 'モード' : 'Mode';
+    return `${prefix} #${i} · ${this.modeFreqs[i].toFixed(1)} Hz`;
   }
 
   private emitHeader(): void {
@@ -97,7 +107,8 @@ export class SpectrumAndModes {
       this.hoverCb('');
       return;
     }
-    this.hoverCb(this.modeLabel(i) + (this.hoverMode === null || this.hoverMode === this.selectedMode ? ' · Inspect' : ''));
+    const inspectLabel = this.lang === 'ja' ? ' · 節線表示' : ' · Inspect';
+    this.hoverCb(this.modeLabel(i) + (this.hoverMode === null || this.hoverMode === this.selectedMode ? inspectLabel : ''));
   }
 
   private barX(i: number, w: number): number {
@@ -137,6 +148,11 @@ export class SpectrumAndModes {
 
   setGhostFrequencies(freqs: Float32Array | null): void {
     this.ghostFreqs = freqs && freqs.length > 0 ? new Float32Array(freqs) : null;
+    this.draw();
+  }
+
+  setHoverCoupling(weights: Float32Array | null): void {
+    this.hoverCoupling = weights && weights.length > 0 ? new Float32Array(weights) : null;
     this.draw();
   }
 
@@ -220,7 +236,23 @@ export class SpectrumAndModes {
         ctx.stroke();
       }
 
-      ctx.globalAlpha = this.viewMode === 'both' ? 0.52 : 1.0;
+      if (this.hoverCoupling && this.hoverCoupling.length > 0) {
+        const nh = Math.min(n, this.hoverCoupling.length);
+        ctx.strokeStyle = 'rgba(56, 232, 248, 0.34)';
+        ctx.lineWidth = 3.6;
+        for (let i = 0; i < nh; i++) {
+          const hw = Math.max(0, Math.min(1, this.hoverCoupling[i]));
+          if (hw < 0.04) continue;
+          const x = this.barX(i, w);
+          const barH = Math.max(5, (h - 23) * (0.14 + 0.78 * hw));
+          ctx.beginPath();
+          ctx.moveTo(x, h - 15);
+          ctx.lineTo(x, h - 15 - barH);
+          ctx.stroke();
+        }
+      }
+
+      ctx.globalAlpha = this.viewMode === 'both' ? 0.80 : 1.0;
       for (let i = 0; i < n; i++) {
         const f = Math.max(25, Math.min(18000, this.modeFreqs[i]));
         const x = ((Math.log10(f) - minLog) / (maxLog - minLog)) * (w - 16) + 8;
@@ -272,22 +304,48 @@ export class SpectrumAndModes {
       ctx.lineTo(w - 6, midY);
       ctx.stroke();
 
-      // Oscilloscope trace
+      // Smooth auto-gain oscilloscope trace with quadratic interpolation & soft edge fade
       const len = this.waveform.length;
       if (len > 1) {
-        ctx.save();
-        ctx.strokeStyle = this.viewMode === 'both' ? '#f4b860' : accent;
-        ctx.lineWidth = 1.6;
-        ctx.shadowColor = this.viewMode === 'both' ? 'rgba(244, 184, 96, 0.45)' : accent;
-        ctx.shadowBlur = 5;
-        ctx.beginPath();
+        let blockMax = 0;
         for (let i = 0; i < len; i++) {
-          const x = 6 + (i / (len - 1)) * (w - 12);
-          const s = Math.max(-1, Math.min(1, this.waveform[i]));
-          const y = midY - s * (plotH * 0.44);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+          const a = Math.abs(this.waveform[i]);
+          if (a > blockMax) blockMax = a;
         }
+        const targetGain = blockMax > 1e-4 ? Math.min(6.0, 0.88 / blockMax) : 1.0;
+        this.waveEnvGain += (targetGain - this.waveEnvGain) * (targetGain < this.waveEnvGain ? 0.45 : 0.14);
+
+        const grad = ctx.createLinearGradient(6, 0, w - 6, 0);
+        const waveCol = this.viewMode === 'both' ? 'rgba(235, 168, 78, 0.95)' : accent;
+        grad.addColorStop(0.0, 'rgba(235, 168, 78, 0.05)');
+        grad.addColorStop(0.08, waveCol);
+        grad.addColorStop(0.92, waveCol);
+        grad.addColorStop(1.0, 'rgba(235, 168, 78, 0.05)');
+
+        ctx.save();
+        ctx.strokeStyle = this.viewMode === 'both' ? grad : accent;
+        ctx.lineWidth = 1.65;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.shadowColor = this.viewMode === 'both' ? 'rgba(235, 168, 78, 0.35)' : accent;
+        ctx.shadowBlur = 4;
+
+        const ptX = (idx: number) => 6 + (idx / (len - 1)) * (w - 12);
+        const ptY = (idx: number) => {
+          const s = Math.max(-1, Math.min(1, this.waveform[idx] * this.waveEnvGain));
+          return midY - s * (plotH * 0.44);
+        };
+
+        ctx.beginPath();
+        ctx.moveTo(ptX(0), ptY(0));
+        for (let i = 1; i < len - 1; i++) {
+          const x1 = ptX(i);
+          const y1 = ptY(i);
+          const mx = 0.5 * (x1 + ptX(i + 1));
+          const my = 0.5 * (y1 + ptY(i + 1));
+          ctx.quadraticCurveTo(x1, y1, mx, my);
+        }
+        ctx.lineTo(ptX(len - 1), ptY(len - 1));
         ctx.stroke();
         ctx.restore();
       }

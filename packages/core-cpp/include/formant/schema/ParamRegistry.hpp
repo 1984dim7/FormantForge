@@ -36,7 +36,10 @@ enum class ParamId : int {
     FxInputGain = 25,
     FxInputHpf = 26,
     PhysicsMode = 27,
-    Count = 28
+    StrikeAzimuth = 28,
+    HandDamping = 29,
+    RoomDecay = 30,
+    Count = 31
 };
 
 struct ParamDescriptor {
@@ -58,7 +61,7 @@ inline const std::array<ParamDescriptor, static_cast<size_t>(ParamId::Count)>& g
         {ParamId::HammerHardness,  "hammerHardness",  "Hammer Hardness",  0.0f, 1.0f, 0.62f},
         {ParamId::Damping,         "dampingScale",    "Damping",          0.15f, 3.0f, 0.85f},
         {ParamId::Brightness,      "brightness",      "Brightness",       0.0f, 1.0f, 0.58f},
-        {ParamId::StringMix,       "stringMix",       "String Coupling",  0.0f, 1.0f, 0.78f},
+        {ParamId::StringMix,       "stringMix",       "String Coupling",  0.0f, 1.0f, 0.0f},
         {ParamId::Inharmonicity,   "inharmonicity",   "Inharmonicity",    0.0f, 1.0f, 0.32f},
         {ParamId::UnisonDetune,    "unisonDetune",    "Unison Detune",    0.0f, 1.0f, 0.22f},
         {ParamId::Nonlinearity,    "nonlinearity",    "Nonlinear Shimmer",0.0f, 1.0f, 0.16f},
@@ -66,7 +69,7 @@ inline const std::array<ParamDescriptor, static_cast<size_t>(ParamId::Count)>& g
         {ParamId::MasterGain,      "masterGain",      "Master Gain",      0.0f, 1.5f, 0.82f},
         {ParamId::PitchTracked,    "pitchTracked",    "Pitch Tracked",    0.0f, 1.0f, 1.0f, true, true},
         {ParamId::RollRate,        "rollRate",        "Mallet Roll / Bounce", 0.0f, 18.0f, 0.0f},
-        {ParamId::RoomType,        "roomType",        "Acoustic Room",    0.0f, 4.0f, 2.0f, false, true},
+        {ParamId::RoomType,        "roomType",        "Acoustic Room",    0.0f, 7.0f, 2.0f, false, true},
         {ParamId::RoomMix,         "roomMix",         "Room Mix",         0.0f, 1.0f, 0.28f},
         {ParamId::RoomSize,        "roomSize",        "Room Size",        0.5f, 2.0f, 1.0f},
         {ParamId::PlayMode,        "playMode",        "Play Mode",        0.0f, 2.0f, 0.0f, false, true},
@@ -79,7 +82,10 @@ inline const std::array<ParamDescriptor, static_cast<size_t>(ParamId::Count)>& g
         {ParamId::FxMix,           "fxMix",           "Resonator Mix",    0.0f, 1.0f, 0.65f},
         {ParamId::FxInputGain,     "fxInputGain",     "Input Drive",      0.0f, 2.0f, 1.0f},
         {ParamId::FxInputHpf,      "fxInputHpf",      "Input HPF",        20.0f, 2000.0f, 60.0f},
-        {ParamId::PhysicsMode,     "physicsMode",     "Physics Mode",     0.0f, 1.0f, 0.0f, true, true}
+        {ParamId::PhysicsMode,     "physicsMode",     "Physics Mode",     0.0f, 1.0f, 0.0f, true, true},
+        {ParamId::StrikeAzimuth,   "strikeAzimuth",   "Strike Direction", 0.0f, 360.0f, 0.0f},
+        {ParamId::HandDamping,     "handDamping",     "Hand Damping",     0.0f, 1.0f, 0.0f},
+        {ParamId::RoomDecay,       "roomDecay",       "Room Decay",       0.0f, 1.0f, 0.45f}
     }};
     return kParams;
 }
@@ -107,7 +113,7 @@ inline void applyParamToSynth(SynthParams& s, ParamId id, float v) {
         case ParamId::RollRate: s.rollRate = v < 0.0f ? 0.0f : (v > 18.0f ? 18.0f : v); break;
         case ParamId::RoomType: {
             int iv = static_cast<int>(v + 0.5f);
-            s.roomType = iv < 0 ? 0 : (iv > 4 ? 4 : iv);
+            s.roomType = iv < 0 ? 0 : (iv > 7 ? 7 : iv);
             break;
         }
         case ParamId::RoomMix: s.roomMix = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); break;
@@ -131,6 +137,9 @@ inline void applyParamToSynth(SynthParams& s, ParamId id, float v) {
         case ParamId::FxInputGain: s.fxInputGain = v < 0.0f ? 0.0f : (v > 2.0f ? 2.0f : v); break;
         case ParamId::FxInputHpf: s.fxInputHpf = v < 20.0f ? 20.0f : (v > 2000.0f ? 2000.0f : v); break;
         case ParamId::PhysicsMode: s.physicsMode = (v >= 0.5f); break;
+        case ParamId::StrikeAzimuth: s.strikeAzimuth = v < 0.0f ? 0.0f : (v > 360.0f ? 360.0f : v); break;
+        case ParamId::HandDamping: s.handDamping = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); break;
+        case ParamId::RoomDecay: s.roomDecay = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); break;
         case ParamId::Count: break;
     }
 }

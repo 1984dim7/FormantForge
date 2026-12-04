@@ -1,24 +1,35 @@
 :root {
-  --bg-stage: #070b11;
-  --bg-panel: #0d131f;
-  --bg-panel-elevated: #111929;
-  --bg-control: #131c2e;
-  --bg-control-hover: #19263d;
+  --bg-stage: #07090d;
+  --bg-panel: #0f1218;
+  --bg-panel-elevated: #161b24;
+  --bg-elevated: #161b24;
+  --bg-well: #080a0f;
+  --bg-control: #131720;
+  --bg-control-hover: #1a202c;
 
-  --border-hairline: #1e2b42;
-  --border-active: #2b6b7d;
+  --border-hairline: rgba(255, 255, 255, 0.075);
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --border-active: rgba(56, 232, 248, 0.42);
+  --bevel-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --well-shadow: inset 0 1.5px 3.5px rgba(0, 0, 0, 0.72);
 
-  --frame-teal: #1c6b7a;
-  --wave-cyan: #3df2ff;
-  --wave-cyan-dim: rgba(61, 242, 255, 0.14);
-  --wave-cyan-glow: rgba(61, 242, 255, 0.42);
-  --harmonic-amber: #f4b860;
-  --harmonic-amber-dim: rgba(244, 184, 96, 0.14);
-  --danger-coral: #ff6378;
+  --frame-teal: #245a68;
+  --wave-cyan: #38e8f8;
+  --wave-cyan-dim: rgba(56, 232, 248, 0.14);
+  --wave-cyan-glow: rgba(56, 232, 248, 0.36);
+  --harmonic-amber: #eba84e;
+  --harmonic-amber-dim: rgba(235, 168, 78, 0.14);
+  --danger-coral: #f26d7d;
 
-  --text-primary: #edf3fc;
-  --text-secondary: #92a6c4;
-  --text-muted: #5a6f8c;
+  /* 4 Semantic DSP Section Accents */
+  --accent-exciter: #38e8f8;
+  --accent-strings: #eba84e;
+  --accent-space: #86a8ff;
+  --accent-sampler: #f26d7d;
+
+  --text-primary: #eef2f7;
+  --text-secondary: #9aa3b2;
+  --text-muted: #5d6676;
 
   --font-display: "STIX Two Text", "STIX Two Math", "New York", "Times New Roman", Georgia, serif;
   --font-sans: "IBM Plex Sans", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;

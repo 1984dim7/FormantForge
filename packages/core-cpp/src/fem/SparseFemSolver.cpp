@@ -7,6 +7,7 @@
 #include "formant/fem/ShellElement.hpp"
 #include "formant/fem/TetElement.hpp"
 
+#include <Eigen/Dense>
 #include <Eigen/SparseCore>
 #include <Spectra/MatOp/SparseSymMatProd.h>
 #include <Spectra/MatOp/SymShiftInvert.h>
@@ -30,13 +31,44 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
     const bool isShell = (mesh.topology == MeshTopologyKind::ThinShellAndRibs && !mesh.shellTriangles.empty());
     const int dofsPerNode = 3; // [w, theta_x, theta_y] for Shell; [u, v, w] for SolidTet
 
+    // Pre-exclude isolated / decorative vertices not referenced by any structural element so they
+    // cannot consume eigenvalue slots or introduce spurious near-zero DOFs.
+    std::vector<uint8_t> usedVert(static_cast<size_t>(numVerts), 0);
+    if (isShell) {
+        for (const auto& tri : mesh.shellTriangles) {
+            for (int k = 0; k < 3; ++k) {
+                if (tri.v[k] >= 0 && tri.v[k] < numVerts) usedVert[static_cast<size_t>(tri.v[k])] = 1;
+            }
+        }
+        for (const auto& rib : mesh.ribSegments) {
+            if (rib.v0 >= 0 && rib.v0 < numVerts) usedVert[static_cast<size_t>(rib.v0)] = 1;
+            if (rib.v1 >= 0 && rib.v1 < numVerts) usedVert[static_cast<size_t>(rib.v1)] = 1;
+        }
+    } else if (!mesh.hexes.empty()) {
+        for (const auto& hex : mesh.hexes) {
+            for (int k = 0; k < 8; ++k) {
+                if (hex.v[k] >= 0 && hex.v[k] < numVerts) usedVert[static_cast<size_t>(hex.v[k])] = 1;
+            }
+        }
+    } else {
+        for (const auto& tet : mesh.tets) {
+            for (int k = 0; k < 4; ++k) {
+                if (tet.v[k] >= 0 && tet.v[k] < numVerts) usedVert[static_cast<size_t>(tet.v[k])] = 1;
+            }
+        }
+    }
+
     std::vector<int> dofMap(static_cast<size_t>(numVerts) * dofsPerNode, -1);
     int freeDof = 0;
     for (int v = 0; v < numVerts; ++v) {
-        bool pinned = (v < static_cast<int>(mesh.pinnedVertices.size())) && (mesh.pinnedVertices[static_cast<size_t>(v)] != 0);
-        if (pinned) continue;
+        if (usedVert[static_cast<size_t>(v)] == 0) continue;
+        const uint8_t mask = (v < static_cast<int>(mesh.constrainedDofMask.size()))
+            ? mesh.constrainedDofMask[static_cast<size_t>(v)]
+            : ((v < static_cast<int>(mesh.pinnedVertices.size()) && mesh.pinnedVertices[static_cast<size_t>(v)] != 0) ? 0x07 : 0x00);
         for (int d = 0; d < dofsPerNode; ++d) {
-            dofMap[static_cast<size_t>(v) * dofsPerNode + d] = freeDof++;
+            if ((mask & (1u << d)) == 0) {
+                dofMap[static_cast<size_t>(v) * dofsPerNode + d] = freeDof++;
+            }
         }
     }
 
@@ -45,6 +77,8 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
 
     std::vector<Eigen::Triplet<double>> tripsK;
     std::vector<Eigen::Triplet<double>> tripsM;
+    std::array<std::array<double, 6>, 6> solidD{};
+    bool hasSolidD = false;
 
     if (isShell) {
         tripsK.reserve(mesh.shellTriangles.size() * 81 + mesh.ribSegments.size() * 36);
@@ -106,7 +140,9 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
         }
     } else {
         if (mesh.tets.empty() && mesh.hexes.empty()) return snapshot;
-        const auto D = buildOrthotropicElasticity(spec.material);
+        solidD = buildOrthotropicElasticity(spec.material);
+        hasSolidD = true;
+        const auto& D = solidD;
         const double rho = spec.material.densityKgM3;
 
         // Scatter an element (nn nodes, 3 DOF each) into the triplet lists, skipping pinned DOFs.
@@ -201,8 +237,9 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
     int ncv = std::min(freeDof, std::max(2 * nev + 10, nev + 24));
     if (nev <= 0 || ncv <= nev) return snapshot;
 
-    // Negative shift ensures (K - sigma M) is strictly SPD even with rigid-body modes
-    const double sigma = -1200.0;
+    // Dynamic negative shift scaled from spec.minFreqHz ensures (K - sigma M) stays SPD & well-conditioned
+    const double shiftFreqHz = std::clamp(spec.minFreqHz * 0.5, 5.0, 200.0);
+    const double sigma = -std::pow(kTwoPi * shiftFreqHz, 2.0);
     using OpType = Spectra::SymShiftInvert<double, Eigen::Sparse, Eigen::Sparse>;
     using BOpType = Spectra::SparseSymMatProd<double>;
 
@@ -240,8 +277,56 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
         ? (meshCenter + Vec3{spec.explicitMicRM[0], spec.explicitMicRM[1], spec.explicitMicRM[2]})
         : (meshCenter + Vec3{ micDist * std::sin(micAng), micY, micDist * std::cos(micAng)});
 
-    constexpr double cAir = 343.0;
-    constexpr double rhoAir = 1.225;
+    // Build M-orthonormal basis of true nullspace rigid-body modes (filtered by Rayleigh quotient so
+    // constrained boundary modes are never misclassified as rigid body).
+    std::vector<Eigen::VectorXd> rigidBasis;
+    {
+        const double rigidMaxOmegaSq = std::pow(kTwoPi * std::max(spec.minFreqHz * 0.5, 5.0), 2.0);
+        const int numCand = isShell ? 3 : 6;
+        for (int c = 0; c < numCand; ++c) {
+            Eigen::VectorXd cand = Eigen::VectorXd::Zero(freeDof);
+            for (int v = 0; v < numVerts; ++v) {
+                const Vec3& vp = mesh.vertices[static_cast<size_t>(v)];
+                const Vec3 r = vp - meshCenter;
+                double vals[3]{0.0, 0.0, 0.0};
+                if (isShell) {
+                    if (c == 0) { vals[0] = 1.0; }
+                    else if (c == 1) { vals[0] = r.x; vals[1] = -1.0; }
+                    else { vals[0] = r.z; vals[2] = -1.0; }
+                } else {
+                    if (c == 0) vals[0] = 1.0;
+                    else if (c == 1) vals[1] = 1.0;
+                    else if (c == 2) vals[2] = 1.0;
+                    else if (c == 3) { vals[1] = -r.z; vals[2] = r.y; }
+                    else if (c == 4) { vals[0] = r.z; vals[2] = -r.x; }
+                    else { vals[0] = -r.y; vals[1] = r.x; }
+                }
+                for (int d = 0; d < 3; ++d) {
+                    const int gd = dofMap[static_cast<size_t>(v) * 3 + static_cast<size_t>(d)];
+                    if (gd >= 0) cand(gd) = vals[d];
+                }
+            }
+            const Eigen::VectorXd mCand = M * cand;
+            const double rawNormSq = cand.dot(mCand);
+            if (rawNormSq <= 1e-20) continue;
+            const double rayleighLambda = cand.dot(K * cand) / rawNormSq;
+            if (rayleighLambda > rigidMaxOmegaSq) continue;
+
+            for (const auto& rk : rigidBasis) {
+                const double proj = rk.dot(mCand);
+                cand -= proj * rk;
+            }
+            const Eigen::VectorXd mOrth = M * cand;
+            const double normSq = cand.dot(mOrth);
+            if (normSq > 1e-16 * rawNormSq) {
+                rigidBasis.push_back(cand / std::sqrt(normSq));
+            }
+        }
+    }
+
+    const double minLambda = std::pow(kTwoPi * std::max(spec.minFreqHz * 0.2, 0.7), 2.0);
+    constexpr double cAir = kSpeedOfSoundMps;
+    constexpr double rhoAir = kAirDensityKgM3;
     double maxRad = 0.0;
     RadiationPatchData radPatches;
     if (spec.usePhysicalRadiation) {
@@ -251,7 +336,18 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
     for (int idx : order) {
         if (static_cast<int>(snapshot.modes.size()) >= maxReq) break;
         double lambda = evals(idx);
-        if (lambda <= 20.0) continue; // Rigid-body mode
+        if (lambda <= minLambda) continue; // Rigid-body mode
+        if (!rigidBasis.empty()) {
+            const Eigen::VectorXd phi = evecs.col(idx);
+            const Eigen::VectorXd mPhi = M * phi;
+            const double normSqM = std::max(phi.dot(mPhi), 1e-30);
+            double rigidPart = 0.0;
+            for (const auto& rk : rigidBasis) {
+                const double proj = rk.dot(mPhi);
+                rigidPart += proj * proj;
+            }
+            if (rigidPart / normSqM > 0.75) continue;
+        }
         double omega = std::sqrt(lambda);
         double freqHz = omega / kTwoPi;
         if (freqHz < spec.minFreqHz || freqHz > spec.maxFreqHz) continue;
@@ -260,7 +356,6 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
         mode.omega = omega;
         mode.frequencyHz = freqHz;
         if (spec.usePhysicalDamping) {
-            double participation = 1.0;
             if (isShell) {
                 double sumTraceSq = 0.0;
                 double sumDet = 0.0;
@@ -279,13 +374,50 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
                     }
                     accumulateShellModeCurvature(pts, st.thickness, spec.material, ue, sumTraceSq, sumDet);
                 }
-                participation = (sumTraceSq > 1e-30 || std::abs(sumDet) > 1e-30)
+                const double participation = (sumTraceSq > 1e-30 || std::abs(sumDet) > 1e-30)
                     ? plateThermoelasticParticipation(spec.material.poissonRatio, sumTraceSq, sumDet)
                     : ((1.0 + spec.material.poissonRatio) / (1.0 - spec.material.poissonRatio));
+                const double dRate = computePhysicalDampingRate(
+                    freqHz, spec.lengthM, spec.widthM, spec.thicknessM, spec.material, true, participation);
+                mode.dampingRate = std::clamp(dRate, 1e-4, omega * 0.25);
+            } else if (!mesh.hexes.empty() && hasSolidD) {
+                double sumTrSigmaSq = 0.0;
+                double sumStrainEnergy2 = 0.0;
+                double sumGradTrSigmaSq = 0.0;
+                for (const auto& hex : mesh.hexes) {
+                    Vec3 pts[8];
+                    Eigen::Matrix<double, 24, 1> ue = Eigen::Matrix<double, 24, 1>::Zero();
+                    for (int k = 0; k < 8; ++k) {
+                        pts[k] = mesh.vertices[static_cast<size_t>(hex.v[k])];
+                        for (int d = 0; d < 3; ++d) {
+                            const int gd = dofMap[static_cast<size_t>(hex.v[k]) * 3 + static_cast<size_t>(d)];
+                            if (gd >= 0) ue(3 * k + d) = evecs(gd, idx);
+                        }
+                    }
+                    accumulateHexModeThermoelastic(pts, solidD, ue, sumTrSigmaSq, sumStrainEnergy2, sumGradTrSigmaSq);
+                }
+                const double EMod = std::max(spec.material.youngsModulusPa, 1.0e6);
+                const double p3d = (sumStrainEnergy2 > 1e-30)
+                    ? std::clamp(sumTrSigmaSq / (EMod * sumStrainEnergy2), 0.0, 3.0)
+                    : 1.0;
+                const double hMin = 0.5 * std::min({spec.thicknessM, spec.widthM, spec.lengthM});
+                const double hMax = 2.0 * std::max({spec.thicknessM, spec.widthM, spec.lengthM});
+                const double hEff = (sumGradTrSigmaSq > 1e-30 && sumTrSigmaSq > 1e-30)
+                    ? std::clamp(std::sqrt(12.0 * sumTrSigmaSq / sumGradTrSigmaSq), hMin, hMax)
+                    : spec.thicknessM;
+                const double etaTed = p3d * thermoelasticLossBeam(freqHz, hEff, spec.material);
+                const double etaInt = std::max(0.0, spec.material.intrinsicLossFactor);
+                const double sigmaRad = unbaffledRadiationEfficiency(
+                    freqHz, spec.lengthM, spec.widthM, spec.thicknessM, spec.material, false);
+                const double etaRad = radiationLossFactor(
+                    freqHz, sigmaRad, spec.material.densityKgM3, spec.thicknessM);
+                const double dRate = kPi * freqHz * (etaTed + etaInt + etaRad);
+                mode.dampingRate = std::clamp(dRate, 1e-4, omega * 0.25);
+            } else {
+                const double dRate = computePhysicalDampingRate(
+                    freqHz, spec.lengthM, spec.widthM, spec.thicknessM, spec.material, false, 1.0);
+                mode.dampingRate = std::clamp(dRate, 1e-4, omega * 0.25);
             }
-            const double dRate = computePhysicalDampingRate(
-                freqHz, spec.lengthM, spec.widthM, spec.thicknessM, spec.material, isShell, participation);
-            mode.dampingRate = std::clamp(dRate, 1e-4, omega * 0.25);
         } else {
             double dRate = 0.5 * (spec.material.rayleighAlpha + spec.material.rayleighBeta * lambda);
             mode.dampingRate = std::clamp(dRate, 0.08, omega * 0.25);
@@ -341,13 +473,22 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
                 mesh, radPatches, mode.vertexDisp3D, omega, micL, rhoAir, cAir);
             const std::complex<double> pR = computeUnbaffledModeTransfer(
                 mesh, radPatches, mode.vertexDisp3D, omega, micR, rhoAir, cAir);
-            radL = std::abs(pL);
-            radR = std::abs(pR);
+            auto signedMagnitude = [&](const std::complex<double>& p, const Vec3& micPos) -> double {
+                const double dist = std::max((micPos - meshCenter).norm(), 0.01);
+                const std::complex<double> pUnwrapped = p * std::polar(1.0, (omega / cAir) * dist);
+                const double sgn = (std::abs(pUnwrapped.imag()) >= std::abs(pUnwrapped.real()))
+                    ? (pUnwrapped.imag() >= 0.0 ? 1.0 : -1.0)
+                    : (pUnwrapped.real() >= 0.0 ? 1.0 : -1.0);
+                return sgn * std::abs(p);
+            };
+            radL = signedMagnitude(pL, micL);
+            radR = signedMagnitude(pR, micR);
         } else {
             std::complex<double> pL(0.0, 0.0);
             std::complex<double> pR(0.0, 0.0);
             double kWave = omega / cAir;
             for (const auto& st : mesh.surfaceTriangles) {
+                if (!st.isRadiatingStructural) continue;
                 Vec3 centroid = (mesh.vertices[static_cast<size_t>(st.v[0])] +
                                  mesh.vertices[static_cast<size_t>(st.v[1])] +
                                  mesh.vertices[static_cast<size_t>(st.v[2])]) * (1.0 / 3.0);
@@ -365,13 +506,13 @@ ModalSnapshot SparseFemSolver::solve(const MeshData& mesh, const InstrumentSpec&
         }
         mode.leftGain = static_cast<float>(radL);
         mode.rightGain = static_cast<float>(radR);
-        maxRad = std::max({maxRad, radL, radR});
+        maxRad = std::max({maxRad, std::abs(radL), std::abs(radR)});
 
         snapshot.modes.push_back(std::move(mode));
         snapshot.femModeCount++;
     }
 
-    if (maxRad > 1e-12) {
+    if (!spec.usePhysicalRadiation && maxRad > 1e-12) {
         float invRad = static_cast<float>(1.0 / maxRad);
         for (auto& m : snapshot.modes) {
             m.leftGain *= invRad;

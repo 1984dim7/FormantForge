@@ -1,5 +1,6 @@
 #pragma once
 
+#include "formant/common/Types.hpp"
 #include "formant/schema/InstrumentSpec.hpp"
 
 namespace ff {
@@ -20,7 +21,7 @@ double coincidenceFrequencyHz(double youngsModulusPa,
                                 double poissonRatio,
                                 double thicknessM,
                                 bool isPlate,
-                                double cAir = 343.0);
+                                double cAir = kSpeedOfSoundMps);
 
 /// One-sided-planform radiation efficiency sigma_rad^(1S)(f) for unbaffled finite bars/plates.
 double unbaffledRadiationEfficiency(double freqHz,
@@ -29,15 +30,15 @@ double unbaffledRadiationEfficiency(double freqHz,
                                     double thicknessM,
                                     const MaterialParams& mat,
                                     bool isPlate,
-                                    double cAir = 343.0);
+                                    double cAir = kSpeedOfSoundMps);
 
 /// Structural radiation damping loss factor eta_rad = (rho_0 * c_0 * sigma_rad^(1S)) / (omega * rho_s * h).
 double radiationLossFactor(double freqHz,
                            double sigmaRadOneSided,
                            double densityKgM3,
                            double thicknessM,
-                           double rhoAir = 1.21,
-                           double cAir = 343.0);
+                           double rhoAir = kAirDensityKgM3,
+                           double cAir = kSpeedOfSoundMps);
 
 /// Total physical exponential amplitude decay rate sigma [1/s] = pi * f * (p_sigma * eta_TED + eta_int + eta_rad).
 double computePhysicalDampingRate(double freqHz,
@@ -47,7 +48,7 @@ double computePhysicalDampingRate(double freqHz,
                                   const MaterialParams& mat,
                                   bool isPlate,
                                   double plateParticipation = 1.0,
-                                  double rhoAir = 1.21,
-                                  double cAir = 343.0);
+                                  double rhoAir = kAirDensityKgM3,
+                                  double cAir = kSpeedOfSoundMps);
 
 } // namespace ff

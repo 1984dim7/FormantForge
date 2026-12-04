@@ -239,6 +239,39 @@ bool loadObjOrStlFromMemory(const uint8_t* data,
     double shellThreshSq = 0.58 * (dx * dx + dy * dy + dz * dz);
     Vec3 rayDir = Vec3{1.0, 0.314159, 0.271828}.normalized();
 
+    // Detect whether the triangle soup forms a closed 2-manifold so solid meshes avoid ~0.76 voxel dilation.
+    bool isClosedManifold = false;
+    {
+        using QVert = std::array<int64_t, 3>;
+        const double invQ = 1.0e5 / std::max(maxDim * scale, 1e-9);
+        auto quant = [&](const Vec3& v) -> QVert {
+            return {
+                static_cast<int64_t>(std::llround(v.x * invQ)),
+                static_cast<int64_t>(std::llround(v.y * invQ)),
+                static_cast<int64_t>(std::llround(v.z * invQ))
+            };
+        };
+        std::map<std::pair<QVert, QVert>, int> edgeCount;
+        for (const auto& t : tris) {
+            const QVert qv[3] = {quant(t.a), quant(t.b), quant(t.c)};
+            for (int e = 0; e < 3; ++e) {
+                QVert a = qv[e];
+                QVert b = qv[(e + 1) % 3];
+                if (b < a) std::swap(a, b);
+                if (a != b) edgeCount[{a, b}]++;
+            }
+        }
+        if (!edgeCount.empty()) {
+            isClosedManifold = true;
+            for (const auto& kv : edgeCount) {
+                if (kv.second != 2) {
+                    isClosedManifold = false;
+                    break;
+                }
+            }
+        }
+    }
+
     std::map<std::array<int, 3>, int> vMap;
     auto getVert = [&](int ix, int iy, int iz) -> int {
         std::array<int, 3> key{ix, iy, iz};
@@ -254,39 +287,52 @@ bool loadObjOrStlFromMemory(const uint8_t* data,
         return id;
     };
 
-    for (int ix = 0; ix < nx; ++ix) {
-        for (int iy = 0; iy < ny; ++iy) {
-            for (int iz = 0; iz < nz; ++iz) {
-                Vec3 p{
-                    origin.x + (ix + 0.5) * dx,
-                    origin.y + (iy + 0.5) * dy,
-                    origin.z + (iz + 0.5) * dz
-                };
-                bool occupied = false;
-                for (const auto& t : tris) {
-                    if (pointToTriangleDistSq(p, t) <= shellThreshSq) {
-                        occupied = true;
-                        break;
+    auto voxelize = [&](bool useShellBand) {
+        outMesh.vertices.clear();
+        outMesh.hexes.clear();
+        outMesh.tets.clear();
+        vMap.clear();
+        for (int ix = 0; ix < nx; ++ix) {
+            for (int iy = 0; iy < ny; ++iy) {
+                for (int iz = 0; iz < nz; ++iz) {
+                    Vec3 p{
+                        origin.x + (ix + 0.5) * dx,
+                        origin.y + (iy + 0.5) * dy,
+                        origin.z + (iz + 0.5) * dz
+                    };
+                    bool occupied = false;
+                    if (useShellBand) {
+                        for (const auto& t : tris) {
+                            if (pointToTriangleDistSq(p, t) <= shellThreshSq) {
+                                occupied = true;
+                                break;
+                            }
+                        }
                     }
-                }
-                if (!occupied) {
-                    int hits = 0;
-                    for (const auto& t : tris) {
-                        if (rayIntersectsTriangle(p, rayDir, t)) hits++;
+                    if (!occupied) {
+                        int hits = 0;
+                        for (const auto& t : tris) {
+                            if (rayIntersectsTriangle(p, rayDir, t)) hits++;
+                        }
+                        if ((hits % 2) == 1) occupied = true;
                     }
-                    if ((hits % 2) == 1) occupied = true;
-                }
-                if (!occupied) continue;
+                    if (!occupied) continue;
 
-                std::array<int, 8> c = {
-                    getVert(ix, iy, iz),     getVert(ix + 1, iy, iz),
-                    getVert(ix, iy + 1, iz), getVert(ix + 1, iy + 1, iz),
-                    getVert(ix, iy, iz + 1), getVert(ix + 1, iy, iz + 1),
-                    getVert(ix, iy + 1, iz + 1), getVert(ix + 1, iy + 1, iz + 1)
-                };
-                addHexAs6Tets(outMesh, c);
+                    std::array<int, 8> c = {
+                        getVert(ix, iy, iz),     getVert(ix + 1, iy, iz),
+                        getVert(ix, iy + 1, iz), getVert(ix + 1, iy + 1, iz),
+                        getVert(ix, iy, iz + 1), getVert(ix + 1, iy, iz + 1),
+                        getVert(ix, iy + 1, iz + 1), getVert(ix + 1, iy + 1, iz + 1)
+                    };
+                    addHexAs6Tets(outMesh, c);
+                }
             }
         }
+    };
+
+    voxelize(!isClosedManifold);
+    if (isClosedManifold && outMesh.tets.empty()) {
+        voxelize(true);
     }
 
     if (outMesh.tets.empty()) {

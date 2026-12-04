@@ -80,12 +80,20 @@ list(FILTER WEB_DIST_FILES EXCLUDE REGEX ".*/worklets/.*")
 
 if(WEB_DIST_FILES)
     set(WEB_ASSETS_ZIP "${CMAKE_CURRENT_BINARY_DIR}/web_ui_dist.zip")
+    # Zip exactly the filtered list (not "."), so the exclusions above also keep wasm/worklets out of the binary.
+    set(WEB_DIST_REL_FILES "")
+    foreach(_web_file IN LISTS WEB_DIST_FILES)
+        file(RELATIVE_PATH _web_rel "${WEB_DIST_DIR}" "${_web_file}")
+        list(APPEND WEB_DIST_REL_FILES "${_web_rel}")
+    endforeach()
     add_custom_command(
         OUTPUT "${WEB_ASSETS_ZIP}"
-        COMMAND ${CMAKE_COMMAND} -E tar "cf" "${WEB_ASSETS_ZIP}" --format=zip .
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${WEB_ASSETS_ZIP}"
+        COMMAND ${CMAKE_COMMAND} -E tar "cf" "${WEB_ASSETS_ZIP}" --format=zip ${WEB_DIST_REL_FILES}
         WORKING_DIRECTORY "${WEB_DIST_DIR}"
         DEPENDS ${WEB_DIST_FILES}
         COMMENT "Packaging web-ui dist bundle for JUCE WebBrowserComponent"
+        VERBATIM
     )
     add_custom_target(FormantWebAssets DEPENDS "${WEB_ASSETS_ZIP}")
     juce_add_binary_data(FormantWebData

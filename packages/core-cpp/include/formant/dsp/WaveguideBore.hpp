@@ -23,8 +23,10 @@ struct WaveguideBore {
     float dcOut = 0.0f;
     float lossGain = 0.992f;
     float dampingCoeff = 0.22f;
+    float dcR = 0.996f;
+    float jetDcK = 0.004f;
     float baseBoreDelaySamples = 180.0f;
-    static constexpr float kPhaseOffset = 0.38f;
+    float phaseOffset = 0.38f;
 
     void reset() noexcept {
         boreBuf.fill(0.0f);

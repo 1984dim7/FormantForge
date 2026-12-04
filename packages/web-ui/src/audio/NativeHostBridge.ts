@@ -39,13 +39,19 @@ export class NativeHostBridge implements FormantBridge {
 
   private telemetryCb: ((frame: VisualTelemetryFrame) => void) | null = null;
   private solvedCb: ((bundle: SolvedMeshBundle) => void) | null = null;
+  private hostParamSyncCb: ((params: Partial<SynthParamsJson>) => void) | null = null;
+  private hostSpecSyncCb: ((spec: InstrumentSpecJson) => void) | null = null;
   private pendingInitResolve: ((res: {
     presets: FactoryPresetItem[];
     audioReady: boolean;
     pluginMode?: 'instrument' | 'fx';
     license?: LicenseStatus;
+    currentParams?: Partial<SynthParamsJson>;
+    currentSpec?: InstrumentSpecJson;
+    compareSlotsJson?: string;
   }) => void) | null = null;
-  private pendingSolveResolve: ((bundle: SolvedMeshBundle) => void) | null = null;
+  private nextSolveReqId = 1;
+  private pendingSolveResolvers = new Map<number, (bundle: SolvedMeshBundle) => void>();
   private pendingCaptureResolve: ((res: CaptureResult) => void) | null = null;
   private pendingWavResolve: ((res: { blob: Blob; sampleRate: number; frames: number } | null) => void) | null = null;
   private pendingLicenseResolve: ((res: LicenseStatus) => void) | null = null;
@@ -86,6 +92,9 @@ export class NativeHostBridge implements FormantBridge {
     audioReady: boolean;
     pluginMode?: 'instrument' | 'fx';
     license?: LicenseStatus;
+    currentParams?: Partial<SynthParamsJson>;
+    currentSpec?: InstrumentSpecJson;
+    compareSlotsJson?: string;
   }> {
     window.__formantReceiveNative = (msg) => {
       if (msg.type === 'init-response' && this.pendingInitResolve) {
@@ -93,16 +102,37 @@ export class NativeHostBridge implements FormantBridge {
           presets: msg.payload.presets,
           audioReady: true,
           pluginMode: msg.payload.pluginMode === 'fx' ? 'fx' : 'instrument',
-          license: msg.payload.license as LicenseStatus | undefined
+          license: msg.payload.license as LicenseStatus | undefined,
+          currentParams: msg.payload.currentParams as Partial<SynthParamsJson> | undefined,
+          currentSpec: msg.payload.currentSpec as InstrumentSpecJson | undefined,
+          compareSlotsJson: typeof msg.payload.compareSlotsJson === 'string' ? msg.payload.compareSlotsJson : undefined
         });
         this.pendingInitResolve = null;
       } else if (msg.type === 'solved-mesh') {
         const bundle = this.hydrateBundle(msg.payload);
-        if (this.pendingSolveResolve) {
-          this.pendingSolveResolve(bundle);
-          this.pendingSolveResolve = null;
+        const rawReqId = Number(msg.payload?.reqId || 0);
+        if (rawReqId > 0 && this.pendingSolveResolvers.has(rawReqId)) {
+          const resolveFn = this.pendingSolveResolvers.get(rawReqId)!;
+          this.pendingSolveResolvers.delete(rawReqId);
+          // Supersede any older in-flight solve requests so Promises never leak.
+          for (const [id, staleResolve] of Array.from(this.pendingSolveResolvers.entries())) {
+            if (id < rawReqId) {
+              this.pendingSolveResolvers.delete(id);
+              staleResolve(bundle);
+            }
+          }
+          resolveFn(bundle);
+        } else if (this.pendingSolveResolvers.size > 0 && rawReqId === 0) {
+          for (const [id, rFn] of Array.from(this.pendingSolveResolvers.entries())) {
+            this.pendingSolveResolvers.delete(id);
+            rFn(bundle);
+          }
         }
         if (this.solvedCb) this.solvedCb(bundle);
+      } else if (msg.type === 'sync-params' && this.hostParamSyncCb && msg.payload) {
+        this.hostParamSyncCb(msg.payload as Partial<SynthParamsJson>);
+      } else if (msg.type === 'sync-spec' && this.hostSpecSyncCb && msg.payload) {
+        this.hostSpecSyncCb(msg.payload as InstrumentSpecJson);
       } else if (msg.type === 'telemetry' && this.telemetryCb) {
         this.telemetryCb({
           modeEnergy: new Float32Array(msg.payload.modeEnergy || []),
@@ -185,17 +215,23 @@ export class NativeHostBridge implements FormantBridge {
   }
 
   async solveSpec(spec: InstrumentSpecJson): Promise<SolvedMeshBundle> {
+    const reqId = this.nextSolveReqId++;
     return new Promise((resolve) => {
-      this.pendingSolveResolve = resolve;
-      this.sendToHost('solve-spec', { spec });
+      this.pendingSolveResolvers.set(reqId, resolve);
+      this.sendToHost('solve-spec', { spec, reqId });
     });
   }
 
   async solveCustomMesh(bytes: Uint8Array, filename: string, spec: InstrumentSpecJson): Promise<SolvedMeshBundle> {
-    const b64 = btoa(String.fromCharCode(...bytes));
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    const b64 = btoa(bin);
+    const reqId = this.nextSolveReqId++;
     return new Promise((resolve) => {
-      this.pendingSolveResolve = resolve;
-      this.sendToHost('solve-custom-mesh', { bytesBase64: b64, filename, spec });
+      this.pendingSolveResolvers.set(reqId, resolve);
+      this.sendToHost('solve-custom-mesh', { bytesBase64: b64, filename, spec, reqId });
     });
   }
 
@@ -203,6 +239,28 @@ export class NativeHostBridge implements FormantBridge {
     const id = PARAM_ID_MAP[key];
     const numVal = typeof value === 'boolean' ? (value ? 1 : 0) : value;
     this.sendToHost('set-param', { id, key, value: numVal });
+  }
+
+  beginParamGesture(key: keyof SynthParamsJson): void {
+    const id = PARAM_ID_MAP[key];
+    this.sendToHost('param-gesture-begin', { id, key });
+  }
+
+  endParamGesture(key: keyof SynthParamsJson): void {
+    const id = PARAM_ID_MAP[key];
+    this.sendToHost('param-gesture-end', { id, key });
+  }
+
+  onHostParamSync(cb: (params: Partial<SynthParamsJson>) => void): void {
+    this.hostParamSyncCb = cb;
+  }
+
+  onHostSpecSync(cb: (spec: InstrumentSpecJson) => void): void {
+    this.hostSpecSyncCb = cb;
+  }
+
+  saveCompareSlots(json: string): void {
+    this.sendToHost('set-compare-slots', { json });
   }
 
   applyAllParams(synth: SynthParamsJson): void {

@@ -48,11 +48,21 @@ export class AcousticViewport3D {
 
   private strikeMarker: THREE.Mesh;
   private bridgeMarker: THREE.Group;
+  private bridgeMeshBodyType = -1;
+  private baseBridgePos = new THREE.Vector3();
   private micLeftMarker: THREE.Group;
   private micRightMarker: THREE.Group;
   private radiationGroup: THREE.Group;
   private radiationUniforms: { uTime: { value: number }; uEnergy: { value: number } };
   private radiationVisible = false;
+
+  // Physical grounding cradle & hand-contact damping visuals
+  private supportStandGroup = new THREE.Group();
+  private handGripMeshes: THREE.Mesh[] = [];
+  private handDampingAmount = 0;
+  private lastBodyType = 0;
+  private lastBoundary = 0;
+  private lastBodyBox: THREE.Box3 | null = null;
 
   // 3D Exciter rig meshes
   private hammerPivot = new THREE.Group();
@@ -64,8 +74,8 @@ export class AcousticViewport3D {
   private airStreams: THREE.Mesh[] = [];
   private exciterType = 0;
   private exciterHardness = 0.6;
-  private bowAngleDeg = 0;
   private strikeAngleDeg = 12;
+  private strikeAzimuthDeg = 0;
   private strikeU = 0.46;
   private strikeV = 0.48;
   private strikeTargetPos = new THREE.Vector3(0, 0.01, 0);
@@ -109,7 +119,7 @@ export class AcousticViewport3D {
   private targetRadius = 1.65;
   private orbitTarget = new THREE.Vector3(0, 0, 0);
   private targetLookAt = new THREE.Vector3(0, 0, 0);
-  private activePointers = new Map<number, { x: number; y: number; mode: 'orbit' | 'bridge' | 'strike' | 'workshop' }>();
+  private activePointers = new Map<number, { x: number; y: number; mode: 'orbit' | 'bridge' | 'strike' | 'workshop' | 'aim' }>();
   private lastPinchDist: number | null = null;
 
   private onStrikeCallback: ((vertexId: number, u: number, v: number, velocity: number) => void) | null = null;
@@ -117,6 +127,11 @@ export class AcousticViewport3D {
   private onOutlineChangeCallback: ((radii: number[], committed: boolean) => void) | null = null;
   private onWorkshopStrikeCallback: ((vertexId: number) => void) | null = null;
   private onSigmaChangeCallback: ((sigma: number) => void) | null = null;
+  private onCameraPresetChangeCallback: ((preset: CameraPreset | null) => void) | null = null;
+  private onExciterDirectionChangeCallback: ((azimuthDeg: number, tiltDeg: number) => void) | null = null;
+  private onHoverModeCouplingCallback: ((weights: Float32Array | null) => void) | null = null;
+  private hoverWeightsBuf = new Float32Array(16);
+  private wasHoveringBody = false;
 
   // Workshop W2 direct manipulation state
   private workshopMode = false;
@@ -293,6 +308,8 @@ export class AcousticViewport3D {
 
     this.micLeftMarker = buildCondenserMicMesh(0x3df2ff);
     this.micRightMarker = buildCondenserMicMesh(0xf4b860);
+    this.micLeftMarker.visible = false;
+    this.micRightMarker.visible = false;
     this.scene.add(this.micLeftMarker, this.micRightMarker);
     this.updateMicMarkers();
 
@@ -324,6 +341,8 @@ export class AcousticViewport3D {
     this.radiationGroup.visible = false;
     this.scene.add(this.radiationGroup);
 
+    this.scene.add(this.supportStandGroup);
+
     this.bindEvents();
     this.animate();
   }
@@ -336,15 +355,41 @@ export class AcousticViewport3D {
     this.onBridgeMoveCallback = cb;
   }
 
+  setHandDamping(amount: number): void {
+    this.handDampingAmount = Math.max(0, Math.min(1, Number.isFinite(amount) ? amount : 0));
+    if (this.lastBodyBox) {
+      this.rebuildSupportCradle(this.lastBodyBox, this.lastBodyType, this.lastBoundary);
+    }
+  }
+
+  setBoundary(boundary: number): void {
+    this.lastBoundary = boundary;
+    if (this.lastBodyBox) {
+      this.rebuildSupportCradle(this.lastBodyBox, this.lastBodyType, this.lastBoundary);
+    }
+  }
+
   setBridgeEditMode(enabled: boolean): void {
     this.bridgeEditMode = enabled;
   }
 
+  private clampBridgeUvForBody(u: number, v: number): [number, number] {
+    if (this.lastBodyType === 8) {
+      return [Math.max(0.18, Math.min(0.78, u)), Math.max(0.20, Math.min(0.80, v))];
+    }
+    if (this.lastBodyType === 7) {
+      return [Math.max(0.15, Math.min(0.78, u)), Math.max(0.20, Math.min(0.80, v))];
+    }
+    return [Math.max(0.10, Math.min(0.90, u)), Math.max(0.10, Math.min(0.90, v))];
+  }
+
   setBridgeUv(u: number, v: number, visible: boolean): void {
-    this.bridgeU = Math.max(0.1, Math.min(0.9, u));
-    this.bridgeV = Math.max(0.1, Math.min(0.9, v));
+    const [cu, cv] = this.clampBridgeUvForBody(u, v);
+    this.bridgeU = cu;
+    this.bridgeV = cv;
     this.bridgeVisible = visible;
     this.updateBridgeMarkerPosition();
+    this.updateVisualStringsToBridge();
   }
 
   setMicConfig(distRatio: number, angleDeg: number, heightRatio = 0.75): void {
@@ -374,6 +419,18 @@ export class AcousticViewport3D {
 
   onWorkshopSigmaWheel(cb: (sigma: number) => void): void {
     this.onSigmaChangeCallback = cb;
+  }
+
+  onCameraPresetChange(cb: (preset: CameraPreset | null) => void): void {
+    this.onCameraPresetChangeCallback = cb;
+  }
+
+  onExciterDirectionChange(cb: (azimuthDeg: number, tiltDeg: number) => void): void {
+    this.onExciterDirectionChangeCallback = cb;
+  }
+
+  onHoverModeCoupling(cb: (weights: Float32Array | null) => void): void {
+    this.onHoverModeCouplingCallback = cb;
   }
 
   setWorkshopMode(active: boolean): void {
@@ -476,6 +533,7 @@ export class AcousticViewport3D {
     } else {
       this.animateCameraTo(0.42, 0.56, defaultR, 240);
     }
+    this.onCameraPresetChangeCallback?.(preset);
   }
 
   resetCameraView(): void {
@@ -503,7 +561,7 @@ export class AcousticViewport3D {
     this.setVisMode(enabled ? 'xray' : this.lastNonXrayMode);
   }
 
-  setRoomConfig(roomType: number, roomSize: number, roomMix: number): void {
+  setRoomConfig(roomType: number, roomSize: number, roomMix: number, roomDecay = 0.45): void {
     if (this.roomBoxLines) {
       this.scene.remove(this.roomBoxLines);
       this.roomBoxLines.geometry.dispose();
@@ -511,24 +569,29 @@ export class AcousticViewport3D {
     }
     if (roomType <= 0) return;
 
-    const profiles: Array<[number, number, number, number]> = [
-      [1.0, 1.0, 1.0, 0x3df2ff],
-      [2.4, 1.6, 2.0, 0xf4b860],
-      [3.6, 2.2, 2.8, 0x3df2ff],
-      [5.4, 3.4, 4.2, 0x5beaff],
-      [7.2, 4.8, 5.2, 0x8fb8e6]
-    ];
-    const p = profiles[Math.max(1, Math.min(4, Math.round(roomType)))];
-    const s = Math.max(0.5, Math.min(2.0, roomSize));
-    const w = p[0] * s;
-    const h = p[1] * s;
-    const d = p[2] * s;
+    const palette: Record<number, number> = {
+      5: 0x5eead4, // Foam / Absorptive
+      1: 0xf4b860, // Wood
+      3: 0xf4b860, // Wood / Hall
+      2: 0x3df2ff, // Studio
+      7: 0x93b4d8, // Concrete
+      4: 0xc4e8ff, // Stone
+      6: 0xc4e8ff  // Ceramic Tile
+    };
+    const rSize = Math.max(0.5, Math.min(2.0, Number.isFinite(roomSize) ? roomSize : 1.0));
+    const rDecay = Math.max(0.0, Math.min(1.0, Number.isFinite(roomDecay) ? roomDecay : 0.45));
+    const sizeNorm = Math.max(0, Math.min(1, (rSize - 0.5) / 1.5));
+
+    // Visual room wireframe scaled around the studio stage
+    const w = 1.9 + sizeNorm * 5.2;
+    const d = w * (0.76 + 0.14 * rDecay);
+    const h = 1.45 + (w * 0.34) * (0.55 + 0.90 * rDecay);
 
     const box = new THREE.BoxGeometry(w, h, d);
     const edges = new THREE.EdgesGeometry(box);
     box.dispose();
-    this.roomBoxMaterial.color.setHex(p[3]);
-    this.roomBoxMaterial.opacity = Math.max(0.10, Math.min(0.42, 0.12 + roomMix * 0.30));
+    this.roomBoxMaterial.color.setHex(palette[Math.round(roomType)] ?? 0x3df2ff);
+    this.roomBoxMaterial.opacity = Math.max(0.10, Math.min(0.46, 0.12 + roomMix * 0.24 + rDecay * 0.10));
     this.roomBoxLines = new THREE.LineSegments(edges, this.roomBoxMaterial);
     this.roomBoxLines.position.set(0, this.floorGrid.position.y + h * 0.5, 0);
     this.scene.add(this.roomBoxLines);
@@ -549,15 +612,16 @@ export class AcousticViewport3D {
   setExciterVisual(
     excitation: number,
     hardness: number,
-    bowAngleDeg: number,
+    _bowAngleDeg: number,
     strikeU: number,
     strikeV: number,
-    strikeAngleDeg = 12
+    strikeAngleDeg = 12,
+    strikeAzimuthDeg = 0
   ): void {
     this.exciterType = excitation;
     this.exciterHardness = Math.max(0, Math.min(1, hardness));
-    this.bowAngleDeg = Math.max(-65, Math.min(65, bowAngleDeg));
     this.strikeAngleDeg = Math.max(0, Math.min(85, strikeAngleDeg));
+    this.strikeAzimuthDeg = ((Number.isFinite(strikeAzimuthDeg) ? strikeAzimuthDeg : 0) % 360 + 360) % 360;
     this.strikeU = Math.max(0.05, Math.min(0.95, strikeU));
     this.strikeV = Math.max(0.05, Math.min(0.95, strikeV));
     if (this.hammerHeadMat) {
@@ -663,6 +727,162 @@ export class AcousticViewport3D {
     this.syncExciterVisibility();
   }
 
+  private rebuildSupportCradle(box: THREE.Box3, bodyType: number, boundary = this.lastBoundary): void {
+    while (this.supportStandGroup.children.length > 0) {
+      const ch = this.supportStandGroup.children[0] as THREE.Mesh;
+      this.supportStandGroup.remove(ch);
+      if (ch.geometry) ch.geometry.dispose();
+      if (ch.material && !Array.isArray(ch.material)) ch.material.dispose();
+    }
+    this.handGripMeshes = [];
+
+    const floorY = this.floorGrid.position.y;
+    const minY = box.min.y;
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const standMat = new THREE.MeshStandardMaterial({
+      color: 0x18212d,
+      roughness: 0.45,
+      metalness: 0.65
+    });
+    const feltMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2420,
+      roughness: 0.92,
+      metalness: 0.04
+    });
+    const ironClampMat = new THREE.MeshStandardMaterial({
+      color: 0x262b34,
+      roughness: 0.72,
+      metalness: 0.38
+    });
+    const gripOpacity = Math.max(0.0, Math.min(0.85, this.handDampingAmount * 0.85));
+
+    // Helper: slender studio cradle post between floorY and supportY
+    const addPost = (px: number, pyTop: number, pz: number, cupRadius: number, cupAxisZ = false) => {
+      const postH = Math.max(0.012, pyTop - floorY);
+      const baseFoot = new THREE.Mesh(new THREE.CylinderGeometry(cupRadius * 1.4, cupRadius * 1.8, 0.008, 20), standMat.clone());
+      baseFoot.position.set(px, floorY + 0.004, pz);
+      baseFoot.receiveShadow = true;
+      this.supportStandGroup.add(baseFoot);
+
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0048, postH, 12), standMat.clone());
+      stem.position.set(px, floorY + postH * 0.5, pz);
+      stem.castShadow = true;
+      this.supportStandGroup.add(stem);
+
+      const cupGeo = new THREE.TorusGeometry(cupRadius, 0.0038, 10, 20, Math.PI);
+      const cup = new THREE.Mesh(cupGeo, feltMat.clone());
+      cup.rotation.z = Math.PI;
+      if (cupAxisZ) cup.rotation.y = Math.PI / 2;
+      cup.position.set(px, pyTop + cupRadius * 0.45, pz);
+      this.supportStandGroup.add(cup);
+    };
+
+    // FreeFree (2): completely free-floating without external clamps, stands, or pads
+    if (boundary !== 2) {
+      if (bodyType === 6) {
+        // TubularBore: Twin studio cradle stands
+        const spanX = Math.max(0.18, size.x * 0.30);
+        const rTube = Math.max(0.012, Math.min(0.028, size.y * 0.52));
+        addPost(center.x - spanX, minY, center.z, rTube * 1.15, true);
+        addPost(center.x + spanX, minY, center.z, rTube * 1.15, true);
+      } else if (bodyType === 2 && (boundary === 3 || boundary === 0 || boundary === 1)) {
+        // ArchMarimbaBar: nodal cord rails at +-27.5% for MarimbaNodes (3) or end supports for ClampedRim
+        const spanX = Math.max(0.10, size.x * (boundary === 3 ? 0.275 : 0.46));
+        const padW = Math.max(0.025, size.z * 0.9);
+        for (const sx of [-spanX, spanX]) {
+          const postH = Math.max(0.014, minY - floorY);
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.005, postH, 10), standMat.clone());
+          leg.position.set(center.x + sx, floorY + postH * 0.5, center.z);
+          const rail = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.006, padW), feltMat.clone());
+          rail.position.set(center.x + sx, minY - 0.003, center.z);
+          this.supportStandGroup.add(leg, rail);
+        }
+      } else if ((bodyType === 0 || bodyType === 3 || bodyType === 9) && (boundary === 0 || boundary === 1)) {
+        // Flat plates / soundboards / outline shells with ClampedRim (0) or PinnedEdges (1)
+        const rimThick = boundary === 0 ? 0.010 : 0.0045;
+        const rimH = Math.max(0.010, size.y + 0.006);
+        const railN = new THREE.Mesh(new THREE.BoxGeometry(size.x + rimThick * 2, rimH, rimThick), ironClampMat.clone());
+        railN.position.set(center.x, center.y, box.min.z - rimThick * 0.4);
+        const railS = new THREE.Mesh(new THREE.BoxGeometry(size.x + rimThick * 2, rimH, rimThick), ironClampMat.clone());
+        railS.position.set(center.x, center.y, box.max.z + rimThick * 0.4);
+        const railW = new THREE.Mesh(new THREE.BoxGeometry(rimThick, rimH, size.z), ironClampMat.clone());
+        railW.position.set(box.min.x - rimThick * 0.4, center.y, center.z);
+        const railE = new THREE.Mesh(new THREE.BoxGeometry(rimThick, rimH, size.z), ironClampMat.clone());
+        railE.position.set(box.max.x + rimThick * 0.4, center.y, center.z);
+        this.supportStandGroup.add(railN, railS, railW, railE);
+      } else if ((bodyType === 1 || bodyType === 10) && boundary === 4) {
+        const isTallHungBell = bodyType === 1 && size.y >= Math.max(size.x, size.z) * 0.92;
+        if (isTallHungBell) {
+          // Crown suspension yoke at box.max.y
+          const yoke = new THREE.Mesh(
+            new THREE.TorusGeometry(Math.max(0.018, size.x * 0.09), 0.0045, 10, 24),
+            standMat.clone()
+          );
+          yoke.position.set(center.x, box.max.y + 0.012, center.z);
+          const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.045, 12), standMat.clone());
+          rod.position.set(center.x, box.max.y + 0.036, center.z);
+          this.supportStandGroup.add(yoke, rod);
+        } else {
+          // Singing Bowl / Lathe vessel: cushioned felt ring resting on floor below vessel
+          const padR = Math.max(0.045, Math.min(0.14, Math.min(size.x, size.z) * 0.34));
+          const pad = new THREE.Mesh(new THREE.CylinderGeometry(padR, padR * 1.08, 0.012, 32), feltMat.clone());
+          pad.position.set(center.x, floorY + 0.006, center.z);
+          pad.receiveShadow = true;
+          this.supportStandGroup.add(pad);
+          if (minY - floorY > 0.022) {
+            const stemH = minY - floorY - 0.012;
+            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.007, stemH, 14), standMat.clone());
+            post.position.set(center.x, floorY + 0.012 + stemH * 0.5, center.z);
+            this.supportStandGroup.add(post);
+          }
+        }
+      }
+    }
+
+    // Hand-contact damping cues remain visible whenever active regardless of boundary
+    if (bodyType === 6) {
+      const rTube = Math.max(0.012, Math.min(0.028, size.y * 0.52));
+      const gripOffsets = [-0.10 * size.x, 0.14 * size.x];
+      for (const gx of gripOffsets) {
+        const cuff = new THREE.Mesh(
+          new THREE.TorusGeometry(rTube * 1.08, 0.0032, 10, 24),
+          new THREE.MeshBasicMaterial({
+            color: 0xf4b860,
+            transparent: true,
+            opacity: Math.max(0.18, gripOpacity),
+            depthWrite: false
+          })
+        );
+        cuff.rotation.y = Math.PI / 2;
+        cuff.position.set(center.x + gx, center.y, center.z);
+        this.handGripMeshes.push(cuff);
+        this.supportStandGroup.add(cuff);
+      }
+    }
+
+    // Subtle warm amber contact-damping indicator ring when user applies Hand / Grip Mute on any body
+    if (this.handDampingAmount > 0.04 && bodyType !== 6) {
+      const ringR = Math.max(0.022, Math.min(0.11, Math.min(size.x, size.z) * 0.16));
+      const padRing = new THREE.Mesh(
+        new THREE.RingGeometry(ringR * 0.78, ringR, 32),
+        new THREE.MeshBasicMaterial({
+          color: 0xf4b860,
+          transparent: true,
+          opacity: gripOpacity * 0.72,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        })
+      );
+      padRing.rotation.x = -Math.PI / 2;
+      padRing.position.set(center.x, box.max.y + 0.004, box.min.z + size.z * 0.08);
+      this.supportStandGroup.add(padRing);
+    }
+  }
+
   private syncExciterVisibility(): void {
     const hasMesh = Boolean(this.currentBundle && this.currentBundle.vertexCount > 0);
     this.hammerPivot.visible = hasMesh && this.exciterType === 0;
@@ -713,25 +933,108 @@ export class AcousticViewport3D {
       this.bridgeMarker.visible = false;
       return;
     }
+    const [cu, cv] = this.clampBridgeUvForBody(this.bridgeU, this.bridgeV);
     const uvs = this.currentBundle.uvs;
     const pos = this.currentBundle.positions;
-    let bestV = 0;
-    let bestD2 = 1e9;
+    const normals = this.currentBundle.normals;
+    let bestTopV = -1;
+    let bestTopD2 = 1e9;
+    let bestAnyV = 0;
+    let bestAnyD2 = 1e9;
     for (let i = 0; i < this.currentBundle.vertexCount; i++) {
-      const du = uvs[i * 2] - this.bridgeU;
-      const dv = uvs[i * 2 + 1] - this.bridgeV;
+      const du = uvs[i * 2] - cu;
+      const dv = uvs[i * 2 + 1] - cv;
       const d2 = du * du + dv * dv;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestV = i;
+      if (d2 < bestAnyD2) {
+        bestAnyD2 = d2;
+        bestAnyV = i;
+      }
+      if (normals[i * 3 + 1] > 0.12 && d2 < bestTopD2) {
+        bestTopD2 = d2;
+        bestTopV = i;
       }
     }
-    this.bridgeMarker.position.set(pos[bestV * 3], pos[bestV * 3 + 1] + 0.011, pos[bestV * 3 + 2]);
+    const chosen = bestTopV >= 0 ? bestTopV : bestAnyV;
+    const yLift = this.lastBodyType === 8 ? 0.004 : 0.009;
+    this.bridgeMarker.position.set(pos[chosen * 3], pos[chosen * 3 + 1] + yLift, pos[chosen * 3 + 2]);
     this.bridgeMarker.visible = true;
   }
 
-  setMeshBundle(bundle: SolvedMeshBundle, options?: { thicknessM?: number; ribHeightM?: number }): void {
+  private updateVisualStringsToBridge(): void {
+    if (!this.currentBundle || !this.currentBundle.stringSegments || this.currentBundle.stringSegments.length < 6) {
+      return;
+    }
+    const dx = this.bridgeMarker.position.x - this.baseBridgePos.x;
+    const dy = this.bridgeMarker.position.y - this.baseBridgePos.y;
+    const dz = this.bridgeMarker.position.z - this.baseBridgePos.z;
+    if (dx * dx + dy * dy + dz * dz < 1e-8) return;
+
+    const src = this.currentBundle.stringSegments;
+    const moved = new Float32Array(src.length);
+    moved.set(src);
+    const bridgeBand = Math.max(0.05, this.meshSpan * 0.11);
+    const segCount = Math.floor(src.length / 6);
+    for (let s = 0; s < segCount; s++) {
+      const o = s * 6;
+      const d0 = Math.abs(src[o] - this.baseBridgePos.x);
+      const d1 = Math.abs(src[o + 3] - this.baseBridgePos.x);
+      if (d0 <= bridgeBand && d0 <= d1 + 0.015) {
+        moved[o] += dx;
+        moved[o + 1] += dy;
+        moved[o + 2] += dz;
+      }
+      if (d1 <= bridgeBand && d1 <= d0 + 0.015) {
+        moved[o + 3] += dx;
+        moved[o + 4] += dy;
+        moved[o + 5] += dz;
+      }
+    }
+
+    if (this.stringMesh) {
+      this.instrumentGroup.remove(this.stringMesh);
+      this.stringMesh.geometry.dispose();
+      this.stringMesh = null;
+    }
+    const rebuilt = buildStringMesh(
+      moved,
+      this.currentBundle.stringGaugeMm ?? 0.65,
+      this.stringShaderMaterial
+    );
+    if (rebuilt) {
+      this.stringMesh = rebuilt;
+      this.instrumentGroup.add(this.stringMesh);
+      this.syncBodyVisibility();
+    }
+  }
+
+  setMeshBundle(
+    bundle: SolvedMeshBundle,
+    options?: { thicknessM?: number; ribHeightM?: number; bodyType?: number; boundary?: number }
+  ): void {
     this.currentBundle = bundle;
+    if (options?.bodyType !== undefined) {
+      this.lastBodyType = options.bodyType;
+    } else if (bundle.bodyType !== undefined) {
+      this.lastBodyType = bundle.bodyType;
+    }
+    if (options?.boundary !== undefined) {
+      this.lastBoundary = options.boundary;
+    } else if (bundle.boundary !== undefined) {
+      this.lastBoundary = bundle.boundary;
+    }
+    if (this.bridgeMeshBodyType !== this.lastBodyType) {
+      const wasVisible = this.bridgeMarker.visible;
+      this.instrumentGroup.remove(this.bridgeMarker);
+      this.bridgeMarker.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.geometry) m.geometry.dispose();
+        if (m.material && !Array.isArray(m.material)) m.material.dispose();
+      });
+      this.bridgeMarker = buildBridgeMesh(this.lastBodyType);
+      this.bridgeMarker.visible = wasVisible;
+      this.bridgeMeshBodyType = this.lastBodyType;
+      this.instrumentGroup.add(this.bridgeMarker);
+    }
     this.modeFreqs = bundle.modeFreqs ?? new Float32Array(0);
 
     if (this.bodyMesh) {
@@ -777,6 +1080,7 @@ export class AcousticViewport3D {
     }
 
     if (box) {
+      this.lastBodyBox = box.clone();
       const floorY = Math.max(-0.55, Math.min(-0.14, box.min.y - 0.08));
       this.floorGrid.position.y = floorY;
       this.shadowFloor.position.y = floorY + 0.002;
@@ -786,6 +1090,7 @@ export class AcousticViewport3D {
         const rh = roomGeo.boundingBox ? roomGeo.boundingBox.max.y - roomGeo.boundingBox.min.y : 2.0;
         this.roomBoxLines.position.y = floorY + rh * 0.5;
       }
+      this.rebuildSupportCradle(box, this.lastBodyType, this.lastBoundary);
     }
 
     // Tighten directional shadow frustum to current instrument bounds
@@ -858,16 +1163,27 @@ export class AcousticViewport3D {
 
     const mid = bundle.materialId ?? -1;
     let matClass = 0;
-    if (mid === 0 || mid === 2 || mid === 11) matClass = 0;
-    else if (mid === 1 || mid === 4 || mid === 5 || mid === 6 || mid === 10) matClass = 1;
-    else if (mid === 3 || mid === 9) matClass = 2;
-    else if (mid === 7) matClass = 3;
+    if (mid === 0 || mid === 2 || mid === 11 || mid === 13 || mid === 14 || mid === 15 || mid === 25) matClass = 0;
+    else if (mid === 1 || mid === 4 || mid === 5 || mid === 6 || mid === 10 || mid === 16 || mid === 17 || mid === 20 || mid === 22 || mid === 23 || mid === 24 || mid === 27 || mid === 38) matClass = 1;
+    else if (mid === 3 || mid === 9 || mid === 21 || mid === 26) matClass = 2;
+    else if (mid === 7 || mid === 28 || mid === 32) matClass = 3;
     else if (mid === 8) matClass = 4;
+    else if (mid === 19 || mid === 36 || mid === 37) matClass = 5;
+    else if (mid === 18) matClass = 6;
+    else if (mid === 29) matClass = 7;
+    else if (mid === 30) matClass = 8;
+    else if (mid === 31) matClass = 9;
+    else if (mid === 33) matClass = 10;
+    else if (mid === 34) matClass = 11;
+    else if (mid === 35) matClass = 12;
+    else if (mid === 39) matClass = 13;
     else matClass = met >= 0.65 ? 1 : rough <= 0.16 ? 2 : 0;
 
     this.bodyUniforms.uMaterialClass.value = matClass;
-    this.bodyMaterial.clearcoat = matClass === 0 ? 0.48 : matClass >= 2 ? 0.92 : 0.1;
-    this.bodyMaterial.clearcoatRoughness = matClass === 0 ? 0.22 : matClass >= 2 ? 0.08 : 0.35;
+    this.bodyMaterial.clearcoat =
+      mid === 36 ? 0.04 : matClass === 0 || matClass === 5 ? 0.48 : matClass >= 2 && matClass !== 9 ? 0.92 : 0.1;
+    this.bodyMaterial.clearcoatRoughness = matClass === 0 || matClass === 5 ? 0.22 : matClass >= 2 ? 0.08 : 0.35;
+    this.bodyMaterial.iridescence = mid === 30 ? 0.85 : mid === 33 ? 0.55 : 0.0;
 
     this.scanProgress = 0.0;
     if (bundle.stringMaterial != null) {
@@ -878,6 +1194,7 @@ export class AcousticViewport3D {
     this.syncExciterVisibility();
     this.refreshInspectAttribute();
     this.updateBridgeMarkerPosition();
+    this.baseBridgePos.copy(this.bridgeMarker.position);
   }
 
   /** Lock the viewport onto a single eigenmode (0..15) or return to normal playing display with null. */
@@ -1056,12 +1373,18 @@ export class AcousticViewport3D {
       const hit = raycastBody(ev.clientX, ev.clientY);
       const wantsBridge = (this.bridgeEditMode || ev.shiftKey) && this.bridgeVisible;
 
+      if (!this.workshopMode && !wantsBridge && ev.altKey && (ev.button === 0 || ev.pointerType !== 'mouse')) {
+        this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, mode: 'aim' });
+        canvas.style.cursor = 'crosshair';
+        return;
+      }
+
       if (hit && wantsBridge) {
-        const u = Math.max(0.1, Math.min(0.9, hit.uv ? hit.uv.x : 0.5));
-        const v = Math.max(0.1, Math.min(0.9, hit.uv ? hit.uv.y : 0.5));
-        this.bridgeU = u;
-        this.bridgeV = v;
-        this.bridgeMarker.position.copy(hit.point).add(new THREE.Vector3(0, 0.011, 0));
+        const [cu, cv] = this.clampBridgeUvForBody(hit.uv ? hit.uv.x : 0.5, hit.uv ? hit.uv.y : 0.5);
+        this.bridgeU = cu;
+        this.bridgeV = cv;
+        this.updateBridgeMarkerPosition();
+        this.updateVisualStringsToBridge();
         this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, mode: 'bridge' });
         return;
       }
@@ -1116,6 +1439,38 @@ export class AcousticViewport3D {
           } else {
             this.hoverDot.visible = false;
             canvas.style.cursor = this.workshopTool === 'pen' ? 'crosshair' : 'default';
+          }
+        } else if (
+          this.onHoverModeCouplingCallback &&
+          this.currentBundle &&
+          this.bodyTriIndices &&
+          this.vertexSourceMap
+        ) {
+          const rect = canvas.getBoundingClientRect();
+          const inside =
+            ev.clientX >= rect.left &&
+            ev.clientX <= rect.right &&
+            ev.clientY >= rect.top &&
+            ev.clientY <= rect.bottom;
+          const hit = inside ? raycastBody(ev.clientX, ev.clientY) : null;
+          if (hit && hit.faceIndex != null) {
+            const dispVertIdx = this.bodyTriIndices[hit.faceIndex * 3];
+            const vId = this.vertexSourceMap[dispVertIdx] ?? 0;
+            const nv = this.currentBundle.vertexCount;
+            const numModes = Math.min(16, Math.floor(this.currentBundle.modeShapes.length / Math.max(nv, 1)));
+            let maxW = 1e-6;
+            for (let m = 0; m < numModes; m++) {
+              const w = Math.abs(this.currentBundle.modeShapes[m * nv + vId] ?? 0);
+              this.hoverWeightsBuf[m] = w;
+              if (w > maxW) maxW = w;
+            }
+            for (let m = 0; m < numModes; m++) this.hoverWeightsBuf[m] /= maxW;
+            for (let m = numModes; m < 16; m++) this.hoverWeightsBuf[m] = 0;
+            this.wasHoveringBody = true;
+            this.onHoverModeCouplingCallback(this.hoverWeightsBuf);
+          } else if (this.wasHoveringBody) {
+            this.wasHoveringBody = false;
+            this.onHoverModeCouplingCallback(null);
           }
         }
         return;
@@ -1176,14 +1531,29 @@ export class AcousticViewport3D {
       if (entry.mode === 'bridge') {
         const hit = raycastBody(ev.clientX, ev.clientY);
         if (hit && hit.uv) {
-          this.bridgeU = Math.max(0.1, Math.min(0.9, hit.uv.x));
-          this.bridgeV = Math.max(0.1, Math.min(0.9, hit.uv.y));
-          this.bridgeMarker.position.copy(hit.point).add(new THREE.Vector3(0, 0.011, 0));
+          const [cu, cv] = this.clampBridgeUvForBody(hit.uv.x, hit.uv.y);
+          this.bridgeU = cu;
+          this.bridgeV = cv;
+          this.updateBridgeMarkerPosition();
+          this.updateVisualStringsToBridge();
         }
         return;
       }
 
+      if (entry.mode === 'aim') {
+        const dx = ev.clientX - entry.x;
+        const dy = ev.clientY - entry.y;
+        entry.x = ev.clientX;
+        entry.y = ev.clientY;
+        this.strikeAzimuthDeg = (((this.strikeAzimuthDeg + dx * 0.65) % 360) + 360) % 360;
+        this.strikeAngleDeg = Math.max(0, Math.min(85, this.strikeAngleDeg + dy * 0.45));
+        this.syncExciterVisibility();
+        this.onExciterDirectionChangeCallback?.(this.strikeAzimuthDeg, this.strikeAngleDeg);
+        return;
+      }
+
       if (entry.mode === 'orbit') {
+        this.onCameraPresetChangeCallback?.(null);
         this.cameraTween = null;
         const orbitPtrs = Array.from(this.activePointers.values()).filter((p) => p.mode === 'orbit');
         if (orbitPtrs.length === 2) {
@@ -1253,12 +1623,20 @@ export class AcousticViewport3D {
         }
       } else if (entry?.mode === 'bridge' && this.onBridgeMoveCallback) {
         this.onBridgeMoveCallback(this.bridgeU, this.bridgeV);
+      } else if (entry?.mode === 'aim') {
+        canvas.style.cursor = 'default';
       }
       this.activePointers.delete(ev.pointerId);
       this.lastPinchDist = null;
     };
     window.addEventListener('pointerup', endPointer);
     window.addEventListener('pointercancel', endPointer);
+    canvas.addEventListener('pointerleave', () => {
+      if (this.wasHoveringBody && this.onHoverModeCouplingCallback) {
+        this.wasHoveringBody = false;
+        this.onHoverModeCouplingCallback(null);
+      }
+    });
 
     canvas.addEventListener(
       'wheel',
@@ -1324,36 +1702,39 @@ export class AcousticViewport3D {
       this.radiationUniforms.uEnergy.value = Math.min(1.0, this.activeGlow * 1.2 + this.strikeFlash * 0.7 + 0.15);
     }
 
-    // Animate 3D Exciter rig (Hammer / Pluck Pick / Adjustable-Angle Bow / AirJet Streamlines)
+    // Animate 3D Exciter rig (Hammer / Pluck Pick / 360-deg Bow / AirJet Streamlines)
     this.strikeAnimPhase = Math.max(0, this.strikeAnimPhase - dt * 4.5);
     const strikeTiltRad = THREE.MathUtils.degToRad(this.strikeAngleDeg);
+    const azRad = THREE.MathUtils.degToRad(this.strikeAzimuthDeg);
     if (this.hammerPivot.visible) {
       const impact = Math.sin(this.strikeAnimPhase * Math.PI);
       const restLift = 0.055;
       const yLift = restLift * (1.0 - impact) + 0.012;
       this.hammerPivot.position.set(this.strikeTargetPos.x, this.strikeTargetPos.y + yLift, this.strikeTargetPos.z);
-      this.hammerPivot.rotation.set(strikeTiltRad * 0.65, 0, -0.32 * (1.0 - impact));
+      this.hammerPivot.rotation.order = 'YXZ';
+      this.hammerPivot.rotation.set(strikeTiltRad * 0.65, -azRad, -0.32 * (1.0 - impact));
     }
     if (this.pluckPickGroup.visible) {
-      const sweep = Math.sin(this.strikeAnimPhase * Math.PI) * 0.032;
+      const sweep = Math.sin(this.strikeAnimPhase * Math.PI) * 0.032 - 0.01;
       this.pluckPickGroup.position.set(
-        this.strikeTargetPos.x,
+        this.strikeTargetPos.x + Math.sin(azRad) * sweep,
         this.strikeTargetPos.y + 0.022,
-        this.strikeTargetPos.z + sweep - 0.01
+        this.strikeTargetPos.z + Math.cos(azRad) * sweep
       );
-      this.pluckPickGroup.rotation.set(0.35 * sweep * 12 + strikeTiltRad * 0.45, 0, 0);
+      this.pluckPickGroup.rotation.order = 'YXZ';
+      this.pluckPickGroup.rotation.set(0.35 * (sweep + 0.01) * 12 + strikeTiltRad * 0.45, -azRad, 0);
     }
     if (this.bowGroup.visible) {
-      const rad = (this.bowAngleDeg * Math.PI) / 180;
       const strokeSpeed = 2.8 + this.activeGlow * 7.0;
       this.bowStrokePhase += dt * strokeSpeed;
       const strokeAmp = 0.015 + 0.065 * Math.min(1, this.activeGlow * 1.4 + (this.strikeFlash > 0.1 ? 0.5 : 0));
       const slide = Math.sin(this.bowStrokePhase) * strokeAmp;
-      this.bowGroup.rotation.set(0, rad, 0);
+      this.bowGroup.rotation.order = 'YXZ';
+      this.bowGroup.rotation.set(strikeTiltRad * 0.25, -azRad, 0);
       this.bowGroup.position.set(
-        this.strikeTargetPos.x + Math.sin(rad) * slide,
+        this.strikeTargetPos.x - Math.sin(azRad) * slide,
         this.strikeTargetPos.y + 0.018,
-        this.strikeTargetPos.z + Math.cos(rad) * slide
+        this.strikeTargetPos.z + Math.cos(azRad) * slide
       );
       if (this.bowHairMesh) {
         const m = this.bowHairMesh.material as THREE.MeshStandardMaterial;
@@ -1368,7 +1749,8 @@ export class AcousticViewport3D {
       const flowSpeed = 3.2 + this.activeGlow * 10.0;
       const jetTilt = (this.exciterHardness - 0.5) * 0.45;
       this.airGroup.position.set(this.strikeTargetPos.x, this.strikeTargetPos.y + 0.012, this.strikeTargetPos.z);
-      this.airGroup.rotation.z = jetTilt;
+      this.airGroup.rotation.order = 'YXZ';
+      this.airGroup.rotation.set(0, -azRad, jetTilt);
       this.airStreams.forEach((s, idx) => {
         const phase = (t * flowSpeed + idx * 0.42) % 1.0;
         s.position.x = -0.05 + phase * 0.12;

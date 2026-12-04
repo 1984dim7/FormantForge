@@ -36,9 +36,9 @@ juce::WebBrowserComponent::Options makeWebOptions(
 
 } // namespace
 
-FormantForgeEditor::FormantForgeEditor(FormantForgeProcessor& processor)
-    : AudioProcessorEditor(&processor),
-      processor_(processor),
+FormantForgeEditor::FormantForgeEditor(FormantForgeProcessor& proc)
+    : AudioProcessorEditor(&proc),
+      processor_(proc),
       webView_(makeWebOptions(
           [this](const juce::var& msg) { handleFrontendMessage(msg); },
           [this](const juce::String& path) { return provideResource(path); })) {
@@ -46,8 +46,8 @@ FormantForgeEditor::FormantForgeEditor(FormantForgeProcessor& processor)
 
 #if JUCE_IOS
     // iOS: the host (Standalone window or AUv3 view controller) owns the size.
-    // Desktop resize limits (min 820 pt wide) would push the UI off a phone screen.
-    setResizable(false, false);
+    // Allow host-driven layout resizing while keeping desktop corner resizer off.
+    setResizable(true, false);
     setSize(1024, 768);
 #else
     setResizable(true, true);
@@ -141,6 +141,11 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
         respPayload->setProperty("pluginMode", "instrument");
 #endif
         respPayload->setProperty("license", ff::plugin::LicenseManager::getStatus().toVar());
+        respPayload->setProperty("currentParams", processor_.getAllParamsVar());
+        const juce::var curSpec = processor_.getLatestSpecVar();
+        if (curSpec.isObject()) respPayload->setProperty("currentSpec", curSpec);
+        const juce::String cmpJson = processor_.getCompareSlotsJson();
+        if (cmpJson.isNotEmpty()) respPayload->setProperty("compareSlotsJson", cmpJson);
 
         auto* env = new juce::DynamicObject();
         env->setProperty("type", "init-response");
@@ -157,21 +162,41 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
             webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(solvedMsg));
         }
     } else if (type == "solve-spec") {
+        const uint64_t reqId = payload.hasProperty("reqId")
+            ? static_cast<uint64_t>(std::max(0.0, static_cast<double>(payload["reqId"])))
+            : 0ULL;
         auto spec = FormantForgeProcessor::parseSpecVar(payload["spec"], ff::getFactoryPresetByIndex(0).spec);
-        processor_.requestSpecSolve(spec);
+        processor_.requestSpecSolve(spec, reqId);
     } else if (type == "solve-custom-mesh") {
+        const uint64_t reqId = payload.hasProperty("reqId")
+            ? static_cast<uint64_t>(std::max(0.0, static_cast<double>(payload["reqId"])))
+            : 0ULL;
         const juce::String b64 = payload["bytesBase64"].toString();
         const juce::String fname = payload["filename"].toString();
         juce::MemoryBlock decoded;
         juce::MemoryOutputStream mos(decoded, false);
-        if (juce::Base64::convertFromBase64(mos, b64)) {
+        if (juce::Base64::convertFromBase64(mos, b64) && decoded.getSize() > 0) {
             const auto* ptr = static_cast<const uint8_t*>(decoded.getData());
             std::vector<uint8_t> bytes(ptr, ptr + decoded.getSize());
             auto spec = FormantForgeProcessor::parseSpecVar(payload["spec"], ff::getFactoryPresetByIndex(0).spec);
-            processor_.requestCustomMeshSolve(std::move(bytes), fname, spec);
+            processor_.requestCustomMeshSolve(std::move(bytes), fname, spec, reqId);
+        } else {
+            auto* errPl = new juce::DynamicObject();
+            errPl->setProperty("reqId", static_cast<double>(reqId));
+            errPl->setProperty("error", juce::String("Invalid custom mesh Base64 payload."));
+            auto* errMsg = new juce::DynamicObject();
+            errMsg->setProperty("type", "solved-mesh");
+            errMsg->setProperty("payload", juce::var(errPl));
+            webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(errMsg));
         }
     } else if (type == "set-param") {
         processor_.setParamFromUi(static_cast<int>(payload["id"]), static_cast<float>(payload["value"]));
+    } else if (type == "param-gesture-begin") {
+        processor_.beginParamGesture(static_cast<int>(payload["id"]));
+    } else if (type == "param-gesture-end") {
+        processor_.endParamGesture(static_cast<int>(payload["id"]));
+    } else if (type == "set-compare-slots") {
+        processor_.setCompareSlotsJson(payload["json"].toString());
     } else if (type == "note-on") {
         processor_.getAudioEngine().noteOn(static_cast<int>(payload["note"]),
                                            static_cast<float>(payload["velocity"]),
@@ -192,18 +217,21 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
         processor_.requestCaptureSweetSpot(root, vel);
     } else if (type == "export-sampler-wav") {
         const juce::MemoryBlock wav = processor_.buildCapturedWavBlock();
-        const auto& sb = processor_.getAudioEngine().getPublishedSamplerBuffer();
+        bool sbValid = false;
+        int sbFrames = 0;
+        double sbSampleRate = 48000.0;
+        processor_.getCapturedMeta(sbValid, sbFrames, sbSampleRate);
         auto* pl = new juce::DynamicObject();
-        pl->setProperty("ok", wav.getSize() > 44 && sb.valid);
-        pl->setProperty("frames", sb.valid ? sb.numFrames : 0);
-        pl->setProperty("sampleRate", static_cast<double>(sb.sampleRate));
+        pl->setProperty("ok", wav.getSize() > 44 && sbValid);
+        pl->setProperty("frames", sbValid ? sbFrames : 0);
+        pl->setProperty("sampleRate", sbSampleRate);
         if (wav.getSize() > 44) {
             pl->setProperty("wavBase64", juce::Base64::toBase64(wav.getData(), wav.getSize()));
         }
-        auto* msg = new juce::DynamicObject();
-        msg->setProperty("type", "sampler-wav");
-        msg->setProperty("payload", juce::var(pl));
-        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msg));
+        auto* wavMsg = new juce::DynamicObject();
+        wavMsg->setProperty("type", "sampler-wav");
+        wavMsg->setProperty("payload", juce::var(pl));
+        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(wavMsg));
     } else if (type == "resize-window") {
 #if !JUCE_IOS // window size is fixed by iOS
         const int w = std::clamp(static_cast<int>(payload["width"]), 820, 2560);
@@ -215,6 +243,7 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
         juce::Component::SafePointer<FormantForgeEditor> safeThis(this);
         ff::plugin::LicenseManager::activateAsync(key, [safeThis](ff::plugin::LicenseStatus st) {
             if (safeThis == nullptr) return;
+            safeThis->processor_.refreshLicenseStatus(st.licensed);
             auto* msgOut = new juce::DynamicObject();
             msgOut->setProperty("type", "license-result");
             msgOut->setProperty("payload", st.toVar());
@@ -224,6 +253,7 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
         juce::Component::SafePointer<FormantForgeEditor> safeThis(this);
         ff::plugin::LicenseManager::deactivateAsync([safeThis](ff::plugin::LicenseStatus st) {
             if (safeThis == nullptr) return;
+            safeThis->processor_.refreshLicenseStatus(st.licensed);
             auto* msgOut = new juce::DynamicObject();
             msgOut->setProperty("type", "license-result");
             msgOut->setProperty("payload", st.toVar());
@@ -240,24 +270,54 @@ void FormantForgeEditor::handleFrontendMessage(const juce::var& msg) {
 }
 
 void FormantForgeEditor::timerCallback() {
+    const bool showing = isShowing();
+    if (showing && !wasShowing_) {
+        lastSentRevision_ = 0;
+        lastTelemetrySilent_ = false;
+    }
+    wasShowing_ = showing;
+    if (!showing) return;
+
+    const juce::var dirtyParams = processor_.consumeDirtyParamsVar();
+    if (dirtyParams.isObject()) {
+        auto* syncMsg = new juce::DynamicObject();
+        syncMsg->setProperty("type", "sync-params");
+        syncMsg->setProperty("payload", dirtyParams);
+        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(syncMsg));
+    }
+
+    juce::var hostSpec;
+    if (processor_.copyLatestHostSpecIfNewer(lastSentHostSpecRevision_, hostSpec)) {
+        auto* specMsg = new juce::DynamicObject();
+        specMsg->setProperty("type", "sync-spec");
+        specMsg->setProperty("payload", hostSpec);
+        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(specMsg));
+    }
+
     juce::var solved;
     if (processor_.copyLatestSolvedPayloadIfNewer(lastSentRevision_, solved)) {
-        auto* msg = new juce::DynamicObject();
-        msg->setProperty("type", "solved-mesh");
-        msg->setProperty("payload", solved);
-        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msg));
+        auto* solvedMsg = new juce::DynamicObject();
+        solvedMsg->setProperty("type", "solved-mesh");
+        solvedMsg->setProperty("payload", solved);
+        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(solvedMsg));
     }
 
     juce::var captured;
     if (processor_.copyLatestCaptureResultIfNewer(lastSentCaptureRevision_, captured)) {
-        auto* msg = new juce::DynamicObject();
-        msg->setProperty("type", "capture-result");
-        msg->setProperty("payload", captured);
-        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msg));
+        auto* capMsg = new juce::DynamicObject();
+        capMsg->setProperty("type", "capture-result");
+        capMsg->setProperty("payload", captured);
+        webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(capMsg));
     }
 
     ff::dsp::VisualTelemetry vt;
     processor_.getAudioEngine().readVisualTelemetry(vt);
+
+    const bool isSilent = (vt.peakLevel < 1e-6f && vt.activeModeCount == 0 && vt.strikeFlash <= 1e-5f);
+    if (isSilent && lastTelemetrySilent_) {
+        return;
+    }
+    lastTelemetrySilent_ = isSilent;
 
     juce::Array<juce::var> energyArr;
     energyArr.ensureStorageAllocated(ff::dsp::kVisualModeCount);
@@ -279,8 +339,8 @@ void FormantForgeEditor::timerCallback() {
     payload->setProperty("strikeFlash", vt.strikeFlash);
     payload->setProperty("peakLevel", vt.peakLevel);
 
-    auto* msg = new juce::DynamicObject();
-    msg->setProperty("type", "telemetry");
-    msg->setProperty("payload", juce::var(payload));
-    webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(msg));
+    auto* telMsg = new juce::DynamicObject();
+    telMsg->setProperty("type", "telemetry");
+    telMsg->setProperty("payload", juce::var(payload));
+    webView_.emitEventIfBrowserIsVisible("formantHostEvent", juce::var(telMsg));
 }

@@ -15,29 +15,17 @@ export interface ExciterCompatibility {
  * excitation:
  *  0 Hammer, 1 Pluck, 2 Bow, 3 AirJet, 4 SingleReed
  */
-export function getAllowedExciters(bodyType: number, stringsEnabled: boolean): ExciterCompatibility {
+export function getAllowedExciters(bodyType: number, _stringsEnabled: boolean): ExciterCompatibility {
   const allowed = new Set<number>([0]); // Striking with a hammer/mallet is always physically possible.
   const reasonEn: Record<number, string> = {};
   const reasonJa: Record<number, string> = {};
 
-  const isStringCapableBody = bodyType === 0 || bodyType === 7 || bodyType === 8 || bodyType === 4 || bodyType === 9;
   const isWindBody = bodyType === 6 || bodyType === 4;
 
-  // Pluck (1): requires attached strings or stringed body
-  if (stringsEnabled || (isStringCapableBody && bodyType !== 9)) {
-    allowed.add(1);
-  } else {
-    reasonEn[1] = 'Plucking requires strings — enable "3D Coupled String Bridge" first.';
-    reasonJa[1] = '撥弦には弦が必要です。「3D 連成弦ブリッジ」をONにすると選択できます。';
-  }
-
-  // Bow (2): valid on strings, singing bowls/bells (1), Chladni plates (3), or OutlineShell (9)
-  if (stringsEnabled || bodyType === 1 || bodyType === 3 || bodyType === 9) {
-    allowed.add(2);
-  } else {
-    reasonEn[2] = 'Bowing is only valid with strings attached, singing bowls/bells, or Chladni plates.';
-    reasonJa[2] = '擦弦（弓弾き）は弦を張るか、ベル/ボウル・クラドニ板の形状でのみ有効です。';
-  }
+  // Pluck (1) & Bow (2): always selectable so clicking Pluck/Bow reveals the Strings & Bridge controls;
+  // AudioEngine handles both stringless surface scrape/bow and stringed waveguide modes.
+  allowed.add(1);
+  allowed.add(2);
 
   // AirJet (3) & SingleReed (4): only physically valid on hollow air columns or chambers
   if (isWindBody) {

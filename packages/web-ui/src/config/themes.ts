@@ -13,26 +13,28 @@ export const THEMES: ThemePreset[] = [
     id: 'cyan',
     labelEn: 'Abyss Cyan',
     labelJa: 'アビス・シアン',
-    swatch: '#3df2ff',
+    swatch: '#38e8f8',
     vars: {
-      '--wave-cyan': '#3df2ff',
-      '--wave-cyan-dim': 'rgba(61, 242, 255, 0.14)',
-      '--wave-cyan-glow': 'rgba(61, 242, 255, 0.42)',
-      '--border-active': '#2b6b7d',
-      '--frame-teal': '#1c6b7a'
+      '--wave-cyan': '#38e8f8',
+      '--accent-exciter': '#38e8f8',
+      '--wave-cyan-dim': 'rgba(56, 232, 248, 0.14)',
+      '--wave-cyan-glow': 'rgba(56, 232, 248, 0.36)',
+      '--border-active': 'rgba(56, 232, 248, 0.42)',
+      '--frame-teal': '#245a68'
     }
   },
   {
     id: 'amber',
     labelEn: 'Analog Amber',
     labelJa: 'アナログ・アンバー',
-    swatch: '#f5a638',
+    swatch: '#eba84e',
     vars: {
-      '--wave-cyan': '#f5a638',
-      '--wave-cyan-dim': 'rgba(245, 166, 56, 0.16)',
-      '--wave-cyan-glow': 'rgba(245, 166, 56, 0.42)',
-      '--border-active': '#8a5d22',
-      '--frame-teal': '#7a521c'
+      '--wave-cyan': '#eba84e',
+      '--accent-exciter': '#eba84e',
+      '--wave-cyan-dim': 'rgba(235, 168, 78, 0.16)',
+      '--wave-cyan-glow': 'rgba(235, 168, 78, 0.38)',
+      '--border-active': 'rgba(235, 168, 78, 0.45)',
+      '--frame-teal': '#6c4b1e'
     }
   },
   {
@@ -42,9 +44,10 @@ export const THEMES: ThemePreset[] = [
     swatch: '#34e89e',
     vars: {
       '--wave-cyan': '#34e89e',
+      '--accent-exciter': '#34e89e',
       '--wave-cyan-dim': 'rgba(52, 232, 158, 0.15)',
-      '--wave-cyan-glow': 'rgba(52, 232, 158, 0.40)',
-      '--border-active': '#257054',
+      '--wave-cyan-glow': 'rgba(52, 232, 158, 0.36)',
+      '--border-active': 'rgba(52, 232, 158, 0.42)',
       '--frame-teal': '#1a5941'
     }
   },
@@ -55,9 +58,10 @@ export const THEMES: ThemePreset[] = [
     swatch: '#b8d0f0',
     vars: {
       '--wave-cyan': '#b8d0f0',
+      '--accent-exciter': '#b8d0f0',
       '--wave-cyan-dim': 'rgba(184, 208, 240, 0.16)',
-      '--wave-cyan-glow': 'rgba(184, 208, 240, 0.36)',
-      '--border-active': '#536783',
+      '--wave-cyan-glow': 'rgba(184, 208, 240, 0.32)',
+      '--border-active': 'rgba(184, 208, 240, 0.42)',
       '--frame-teal': '#425269'
     }
   }

@@ -52,7 +52,7 @@ function makeMiniSlider(
 
   const syncGrad = (v: number) => {
     const pct = Math.max(0, Math.min(100, ((v - min) / Math.max(1e-9, max - min)) * 100));
-    input.style.setProperty('--val-pct', `${pct}%`);
+    input.style.setProperty('--pct', `${pct}%`);
   };
   syncGrad(initVal);
 

@@ -4,8 +4,33 @@
     {
       "name": "web-ui-preview",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "packages/web-ui", "run", "preview"],
+      "runtimeArgs": [
+        "--prefix",
+        "packages/web-ui",
+        "run",
+        "preview"
+      ],
       "port": 4173
+    },
+    {
+      "name": "pages-preview",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "tools/release/serve_pages.py",
+        "4180"
+      ],
+      "port": 4180
+    },
+    {
+      "name": "web-ui-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "packages/web-ui",
+        "run",
+        "dev"
+      ],
+      "port": 5173
     }
   ]
 }

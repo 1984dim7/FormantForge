@@ -256,6 +256,69 @@ export function createBodyPbrMaterials(): BodyMaterialSet {
           // Single-Crystal Diamond
           float facet = floor(ffTriplanarFbm(ffP, ffW, 7.5) * 6.0) / 6.0;
           ffMicroBump = (facet - 0.5) * 0.055;
+        } else if (uMaterialClass == 5) {
+          // Carbon Fiber 2x2 Twill Composite
+          vec2 uvCF = (ffP.xz * ffW.y + ffP.zy * ffW.x + ffP.xy * ffW.z) * 48.0;
+          float diag = sin(uvCF.x + uvCF.y * 0.5) * sin(uvCF.y - uvCF.x * 0.5);
+          float cell = step(0.0, fract(uvCF.x * 0.25 + floor(uvCF.y * 0.5) * 0.25) - 0.5);
+          float sheen = mix(0.78, 1.24, cell * 0.65 + (diag * 0.5 + 0.5) * 0.35);
+          ffSurfCol *= sheen;
+          ffRoughBias = mix(-0.08, 0.09, cell);
+          ffMicroBump = diag * 0.045;
+        } else if (uMaterialClass == 6) {
+          // Fine Kiln Porcelain / Ceramic Glaze
+          float glaze = ffTriplanarFbm(ffP, ffW, 5.5);
+          float speck = smoothstep(0.76, 0.92, ffTriplanarNoise(ffP, ffW, vec2(44.0, 44.0)));
+          ffSurfCol = mix(ffSurfCol, ffSurfCol * vec3(1.04, 1.02, 0.98), glaze * 0.25) * (1.0 - speck * 0.08);
+          ffRoughBias = -0.04;
+          ffMicroBump = (glaze - 0.5) * 0.015;
+        } else if (uMaterialClass == 7) {
+          // Muonionalusta Meteorite: 3-angle Widmanstatten etching bands
+          vec2 mp = (ffP.xz * ffW.y + ffP.zy * ffW.x + ffP.xy * ffW.z) * 14.0;
+          float b0 = sin(mp.x * 2.2);
+          float b1 = sin((mp.x * 0.5 + mp.y * 0.866) * 2.4);
+          float b2 = sin((mp.x * 0.5 - mp.y * 0.866) * 2.1);
+          float widman = smoothstep(-0.2, 0.55, b0 * 0.5 + b1 * 0.35 + b2 * 0.25);
+          ffSurfCol *= mix(0.74, 1.24, widman);
+          ffRoughBias = mix(0.08, -0.09, widman);
+          ffMicroBump = (widman - 0.5) * 0.045;
+        } else if (uMaterialClass == 8) {
+          // Single-Crystal MEMS Silicon wafer
+          float gridSi = ffTriplanarNoise(ffP, ffW, vec2(32.0, 32.0));
+          ffSurfCol = mix(ffSurfCol, vec3(0.24, 0.29, 0.38), 0.25 + 0.1 * gridSi);
+          ffRoughBias = -0.03;
+        } else if (uMaterialClass == 9) {
+          // Stretched Rawhide / Parchment organic collagen grain
+          float fiber = ffTriplanarFbm(ffP, ffW, 9.5);
+          float poresR = ffTriplanarNoise(ffP, ffW, vec2(26.0, 26.0));
+          ffSurfCol *= mix(0.86, 1.12, fiber * 0.7 + poresR * 0.3);
+          ffRoughBias = mix(-0.04, 0.08, poresR);
+          ffMicroBump = (fiber - 0.5) * 0.035;
+        } else if (uMaterialClass == 10) {
+          // Iridescent Hopper Bismuth Crystal stepped terraces
+          vec2 bp = (ffP.xz * ffW.y + ffP.zy * ffW.x + ffP.xy * ffW.z) * 5.0;
+          float stepH = floor((abs(sin(bp.x * 3.1)) * 0.5 + abs(cos(bp.y * 3.1)) * 0.5) * 6.0) / 6.0;
+          vec3 biox = 0.5 + 0.5 * cos(vec3(0.0, 2.09, 4.18) + stepH * 5.4);
+          ffSurfCol = mix(ffSurfCol, biox * 0.92, 0.58);
+          ffRoughBias = -0.05;
+          ffMicroBump = (stepH - 0.5) * 0.07;
+        } else if (uMaterialClass == 11) {
+          // Auxetic Re-Entrant Honeycomb Metamaterial
+          vec2 ap = (ffP.xz * ffW.y + ffP.zy * ffW.x + ffP.xy * ffW.z) * 18.0;
+          float bow = abs(sin(ap.x) + sin(ap.y * 1.15 + cos(ap.x * 2.0) * 0.45));
+          float ribLine = 1.0 - smoothstep(0.18, 0.34, bow);
+          ffSurfCol = mix(ffSurfCol * 0.78, vec3(0.32, 0.92, 0.96), ribLine * 0.55);
+          ffMicroBump = ribLine * 0.05;
+        } else if (uMaterialClass == 12) {
+          // Silica Aerogel porous Rayleigh scatter
+          float mist = ffTriplanarFbm(ffP, ffW, 6.0);
+          ffSurfCol = mix(ffSurfCol, vec3(0.68, 0.90, 1.0), 0.25 * mist);
+          ffMicroBump = (mist - 0.5) * 0.025;
+        } else if (uMaterialClass == 13) {
+          // Fluorescent Uranium Glass (olive tint under ambient, 520nm glow in emissive)
+          float swirl = ffTriplanarFbm(ffP, ffW, 3.8);
+          ffSurfCol = mix(ffSurfCol, vec3(0.72, 0.94, 0.32), 0.25 * swirl);
+          ffMicroBump = (swirl - 0.5) * 0.015;
         }
 
         if (uVisMode > 0.5 && uVisMode < 2.5) {
@@ -319,10 +382,20 @@ export function createBodyPbrMaterials(): BodyMaterialSet {
           float ffNoV = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
           totalEmissiveRadiance += vec3(0.16, 0.36, 0.50) * pow(1.0 - ffNoV, 3.0) * ffDarkLift * 0.42;
 
-          // Diamond grazing prismatic shimmer
+          // Diamond grazing prismatic shimmer / Silicon iridescence / Uranium fluorescence / Aerogel rim
           if (uMaterialClass == 4) {
             vec3 ffPrism = 0.5 + 0.5 * cos(vec3(0.0, 2.09, 4.18) + (vWorldPos3D.x * 12.0 + vWorldPos3D.z * 9.0 + uTime * 0.4));
             totalEmissiveRadiance += ffPrism * pow(1.0 - ffNoV, 2.8) * 0.26;
+          } else if (uMaterialClass == 8 || uMaterialClass == 10) {
+            vec3 ffFilm = 0.5 + 0.5 * cos(vec3(0.0, 2.09, 4.18) + (1.0 - ffNoV) * 5.2 + vWorldPos3D.x * 6.0);
+            totalEmissiveRadiance += ffFilm * pow(1.0 - ffNoV, 1.9) * 0.22;
+          } else if (uMaterialClass == 9) {
+            totalEmissiveRadiance += vec3(0.88, 0.62, 0.34) * pow(1.0 - ffNoV, 2.6) * 0.24;
+          } else if (uMaterialClass == 12) {
+            totalEmissiveRadiance += vec3(0.36, 0.80, 0.98) * pow(1.0 - ffNoV, 2.2) * 0.36;
+          } else if (uMaterialClass == 13) {
+            float uGlow = pow(1.0 - ffNoV, 2.1) * 0.58 + clamp(ffAbsM * 2.8, 0.0, 0.55);
+            totalEmissiveRadiance += vec3(0.45, 0.98, 0.16) * uGlow;
           }
         } else if (uVisMode < 1.5) {
           // Signed Phase Heatmap mode (+ Cyan / - Amber) with anti-aliased iso-contours

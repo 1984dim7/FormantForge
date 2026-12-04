@@ -5,10 +5,6 @@
 
 namespace ff {
 
-namespace {
-constexpr double kPi = 3.14159265358979323846;
-} // namespace
-
 double thermoelasticRelaxationStrength(const MaterialParams& mat) {
     if (mat.youngsModulusPa <= 0.0 || mat.densityKgM3 <= 0.0 || mat.specificHeatJKgK <= 0.0 ||
         mat.ambientTempK <= 0.0 || mat.thermalExpansionPerK == 0.0) {
@@ -66,7 +62,7 @@ double coincidenceFrequencyHz(double youngsModulusPa,
     if (youngsModulusPa <= 0.0 || densityKgM3 <= 0.0 || thicknessM <= 0.0 || cAir <= 0.0) {
         return 0.0;
     }
-    const double nu = std::clamp(poissonRatio, 0.0, 0.499);
+    const double nu = std::clamp(poissonRatio, -0.45, 0.499);
     const double poissonFactor = isPlate ? (1.0 - nu * nu) : 1.0;
     return (cAir * cAir / (2.0 * kPi)) *
            std::sqrt((12.0 * densityKgM3 * poissonFactor) / (youngsModulusPa * thicknessM * thicknessM));
@@ -126,8 +122,9 @@ double radiationLossFactor(double freqHz,
     if (freqHz <= 0.0 || densityKgM3 <= 0.0 || thicknessM <= 0.0 || rhoAir <= 0.0 || cAir <= 0.0) {
         return 0.0;
     }
-    return (rhoAir * cAir * std::max(0.0, sigmaRadOneSided)) /
-           (2.0 * kPi * freqHz * densityKgM3 * thicknessM);
+    const double raw = (rhoAir * cAir * std::max(0.0, sigmaRadOneSided)) /
+                       (2.0 * kPi * freqHz * densityKgM3 * thicknessM);
+    return std::min(raw, 1.5);
 }
 
 double computePhysicalDampingRate(double freqHz,

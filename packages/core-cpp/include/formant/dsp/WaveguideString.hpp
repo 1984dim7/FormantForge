@@ -26,6 +26,18 @@ struct WaveguideString {
     float baseDelaySamples = 120.0f;
     float phaseOffset = 0.0f;
 
+    // Bowed-string bidirectional split-waveguide POD state (reuses buf[0..3071] nut, [3072..4095] bridge)
+    static constexpr int kBowNutCap = 3072;
+    static constexpr int kBowBridgeCap = 1024;
+    int nutWritePos = 0;
+    int bridgeWritePos = 0;
+    float bowBridgeLp = 0.0f;
+    float bowDcIn = 0.0f;
+    float bowDcOut = 0.0f;
+    float bowVelEnv = 0.0f;
+    float bowSampleRate = 48000.0f;
+    bool lastWasBowed = false;
+
     // Passive scattering bridge junction constants.
     // kBridgeTransmission: max fraction of the shared (tanh-bounded) bridge velocity injected
     // into the loop per sample. Reflection gain + transmission is kept strictly < kMaxScatterSum.
@@ -53,6 +65,13 @@ struct WaveguideString {
         ap2State = 0.0f;
         ap2InPrev = 0.0f;
         lastOut = 0.0f;
+        nutWritePos = 0;
+        bridgeWritePos = 0;
+        bowBridgeLp = 0.0f;
+        bowDcIn = 0.0f;
+        bowDcOut = 0.0f;
+        bowVelEnv = 0.0f;
+        lastWasBowed = false;
     }
 
     void configure(double freqHz, double sampleRate, float inharmonicity, float dampingScale) noexcept;
@@ -65,6 +84,15 @@ struct WaveguideString {
                         float bodyVelocityFeedback,
                         bool damped,
                         float sharedBridgeVel = 0.0f) noexcept;
+    // RT-safe: bidirectional bowed-string waveguide with inverting fixed terminations and
+    // Friedlander stick-slip scattering at bowPosRatio (prevents DC saturation and tracks pitch).
+    float processBowedSample(float bowVelocity,
+                             float bowBite,
+                             float bowPosRatio,
+                             float rosinNoise,
+                             bool bowed,
+                             bool damped,
+                             float sharedBridgeVel = 0.0f) noexcept;
 };
 
 } // namespace ff::dsp

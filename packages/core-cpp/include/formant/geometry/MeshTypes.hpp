@@ -12,6 +12,7 @@ struct SurfaceTriangle {
     int v[3]{0, 0, 0};
     Vec3 normal{0.0, 1.0, 0.0};
     double area = 0.0;
+    bool isRadiatingStructural = true;
 };
 
 struct ShellTriangle {
@@ -58,6 +59,9 @@ struct MeshData {
     std::vector<Vec3> normals;
     std::vector<std::array<float, 2>> uvCoords;
     std::vector<uint8_t> pinnedVertices;
+    // Per-vertex bitmask of constrained DOFs (bit0..2 -> DOFs 0..2; 0x07 = all clamped).
+    // If empty, SparseFemSolver falls back to pinnedVertices[v] ? 0x07 : 0x00.
+    std::vector<uint8_t> constrainedDofMask;
 
     std::vector<SurfaceTriangle> surfaceTriangles;
     std::vector<ShellTriangle> shellTriangles;

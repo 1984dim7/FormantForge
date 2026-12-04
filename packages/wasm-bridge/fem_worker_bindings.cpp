@@ -169,6 +169,7 @@ val packageSolutionToJs(const MeshData& mesh,
     res.set("materialRoughness", spec.material.roughness);
     res.set("materialId", static_cast<int>(spec.material.id));
     res.set("bodyType", static_cast<int>(spec.bodyType));
+    res.set("boundary", static_cast<int>(spec.boundary));
     res.set("presetName", spec.presetName);
     res.set("stringMaterial", spec.stringNetwork.stringMaterial);
     res.set("stringGaugeMm", spec.stringNetwork.stringGaugeMm);
@@ -269,13 +270,16 @@ std::string getFactoryPresetsJson() {
             << "\"roomType\":" << p.synth.roomType << ","
             << "\"roomMix\":" << p.synth.roomMix << ","
             << "\"roomSize\":" << p.synth.roomSize << ","
+            << "\"roomDecay\":" << p.synth.roomDecay << ","
             << "\"playMode\":" << p.synth.playMode << ","
             << "\"samplerRoot\":" << p.synth.samplerRoot << ","
             << "\"samplerAttack\":" << p.synth.samplerAttack << ","
             << "\"samplerRelease\":" << p.synth.samplerRelease << ","
             << "\"samplerLoop\":" << (p.synth.samplerLoop ? "true" : "false") << ","
             << "\"strikeAngle\":" << p.synth.strikeAngle << ","
+            << "\"strikeAzimuth\":" << p.synth.strikeAzimuth << ","
             << "\"surfaceTexture\":" << p.synth.surfaceTexture << ","
+            << "\"handDamping\":" << p.synth.handDamping << ","
             << "\"fxMix\":" << p.synth.fxMix << ","
             << "\"fxInputGain\":" << p.synth.fxInputGain << ","
             << "\"fxInputHpf\":" << p.synth.fxInputHpf << ","

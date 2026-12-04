@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 
 namespace ff::dsp {
 
@@ -10,24 +11,34 @@ namespace ff::dsp {
 //   with air-absorption & wall-damping lowpass filters.
 class AcousticSpace {
 public:
-    static constexpr int kMaxErSamples = 4096;
+    static constexpr int kMaxErSamples = 32768;  // > 170 ms @ 192 kHz (power of 2)
     static constexpr int kFdnCh = 8;
-    static constexpr int kMaxFdnSamples = 4096;
+    static constexpr int kMaxFdnSamples = 32768; // > 170 ms @ 192 kHz (power of 2)
 
     enum class RoomType : int {
-        AnechoicLab    = 0,
-        Workshop       = 1,
-        RecitalStudio  = 2,
-        ConcertHall    = 3,
-        StoneCathedral = 4
+        AnechoicLab       = 0,
+        Workshop          = 1,
+        RecitalStudio     = 2,
+        ConcertHall       = 3,
+        StoneCathedral    = 4,
+        RecordingBooth    = 5,
+        TiledRoom         = 6,
+        ConcreteWarehouse = 7
     };
+
+    AcousticSpace() noexcept;
+    ~AcousticSpace() = default;
+
+    AcousticSpace(const AcousticSpace&) = delete;
+    AcousticSpace& operator=(const AcousticSpace&) = delete;
 
     void prepare(double sampleRate) noexcept;
     void reset() noexcept;
 
     // RT-safe configuration (no allocations). Recomputes tap delays & decay coefficients
-    // only when roomType or roomSize changes.
-    void configure(int roomType, float roomSize) noexcept;
+    // only when roomType, roomSize, or roomDecay changes.
+    // roomDecay < 0.0f uses legacy discrete room profiles; >= 0.0f uses continuous room-axis simulation.
+    void configure(int roomType, float roomSize, float roomDecay = -1.0f) noexcept;
 
     void processSample(float inL, float inR, float wetMix, float& outL, float& outR) noexcept;
 
@@ -39,19 +50,25 @@ private:
         float gainR = 0.0f;
     };
 
+    struct DelayBuffers {
+        std::array<float, kMaxErSamples> erBufL{};
+        std::array<float, kMaxErSamples> erBufR{};
+        std::array<std::array<float, kMaxFdnSamples>, kFdnCh> fdnBuf{};
+    };
+
     double sampleRate_ = 48000.0;
     int curRoomType_ = -1;
     float curRoomSize_ = -1.0f;
+    float curRoomDecay_ = -2.0f;
 
-    std::array<float, kMaxErSamples> erBufL_{};
-    std::array<float, kMaxErSamples> erBufR_{};
+    std::unique_ptr<DelayBuffers> bufs_;
+
     int erWritePos_ = 0;
     std::array<ErTap, 6> erTaps_{};
     float erDampCoeff_ = 0.35f;
     float erLpL_ = 0.0f;
     float erLpR_ = 0.0f;
 
-    std::array<std::array<float, kMaxFdnSamples>, kFdnCh> fdnBuf_{};
     std::array<int, kFdnCh> fdnWrite_{};
     std::array<int, kFdnCh> fdnDelay_{};
     std::array<float, kFdnCh> fdnGain_{};

@@ -57,7 +57,34 @@ enum class MaterialId : int {
     GlacialIce           = 9,
     TitaniumGrade5       = 10,
     GrenadillaWood       = 11,
-    CustomMaterial       = 12
+    CustomMaterial       = 12,
+    WesternRedCedar      = 13,
+    FlamedMaple          = 14,
+    MosoBamboo           = 15,
+    CartridgeBrass       = 16,
+    PureCopper           = 17,
+    FinePorcelain        = 18,
+    CarbonFiber          = 19,
+    CastIron             = 20,
+    OpticalAcrylic       = 21,
+    PureBeryllium        = 22,
+    PureTungsten         = 23,
+    BulkMetallicGlass    = 24,
+    PaulowniaKiri        = 25,
+    LeadCrystalGlass     = 26,
+    PureLead             = 27,
+    Sanukite             = 28,
+    MuonionalustaIron    = 29,
+    SingleCrystalSilicon = 30,
+    StretchedRawhide     = 31,
+    MammothIvory         = 32,
+    BismuthCrystal       = 33,
+    AuxeticMetamaterial  = 34,
+    SilicaAerogel        = 35,
+    AcousticElastomer    = 36,
+    PyrolyticGraphite    = 37,
+    NitinolNiTi          = 38,
+    UraniumGlass         = 39
 };
 
 enum class BoundaryCondition : int {
@@ -194,7 +221,7 @@ struct SynthParams {
     float dampingScale = 0.85f;
     float brightness = 0.58f;
 
-    float stringMix = 0.78f;
+    float stringMix = 0.0f;
     float stringInharmonicity = 0.32f;
     float unisonDetune = 0.22f;
 
@@ -204,10 +231,12 @@ struct SynthParams {
     float rollRate = 0.0f;
     float masterGain = 0.82f;
 
-    // 3D Acoustic Room & Radiation Space (0=Anechoic, 1=Workshop, 2=RecitalStudio, 3=ConcertHall, 4=Cathedral)
+    // 3D Acoustic Room & Radiation Space
+    // (0=Anechoic, 1=Workshop, 2=RecitalStudio, 3=ConcertHall, 4=Cathedral, 5=RecordingBooth, 6=TiledRoom, 7=ConcreteWarehouse)
     int roomType = 2;
     float roomMix = 0.28f;
     float roomSize = 1.0f;
+    float roomDecay = 0.45f;
 
     // 3 Playing Architectures: 0=Instrument, 1=SpatialPercussion, 2=ForgeSampler
     int playMode = 0;
@@ -216,9 +245,11 @@ struct SynthParams {
     float samplerRelease = 0.45f;
     bool samplerLoop = false;
 
-    // Pillar 3: Physical Realism (Strike Angle & Surface Micro-Texture)
+    // Pillar 3: Physical Realism (Strike Angle, Azimuth Direction, Hand Grip Mute & Surface Micro-Texture)
     float strikeAngle = 12.0f;    // degrees: 0 = perpendicular normal, 85 = grazing scrape
+    float strikeAzimuth = 0.0f;   // degrees: 0..360 directional tangent azimuth around strike point
     float surfaceTexture = 0.45f; // 0..1: contact micro-asperity friction & scrape transient
+    float handDamping = 0.0f;     // 0..1: viscoelastic hand/contact grip mute
 
     // Pillar 2: Corpus-Style 3D Resonator FX parameters
     float fxMix = 0.65f;          // 0..1: Dry/Wet resonator blend

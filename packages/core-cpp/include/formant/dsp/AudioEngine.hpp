@@ -11,17 +11,67 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <type_traits>
 
 namespace ff::dsp {
 
 constexpr int kMaxVoices = 12;
 constexpr int kNumBankSlots = 3;
+constexpr int kNumSamplerSlots = 3;
 constexpr int kVisualModeCount = 64;
 constexpr int kVisualWaveSamples = 128;
 constexpr int kSamplerMaxFrames = 120000; // 2.5 s @ 48 kHz
 // MIDI channel slots for MPE expression: 0 = global (all channels), 1..16 = per-note channels.
 constexpr int kNumExprChannels = 17;
+
+// Wait-free seqlock box for trivially-copyable POD snapshots shared between threads.
+// Uses relaxed uint32_t word transfers bracketed by odd/even sequence counters (zero UB, zero locks).
+template <typename T>
+class AtomicSeqBox {
+    static_assert(std::is_trivially_copyable_v<T>);
+    static constexpr size_t kNumWords = (sizeof(T) + sizeof(uint32_t) - 1) / sizeof(uint32_t);
+
+public:
+    AtomicSeqBox() noexcept {
+        T def{};
+        store(def);
+    }
+
+    void store(const T& src) noexcept {
+        uint32_t buf[kNumWords]{};
+        std::memcpy(buf, &src, sizeof(T));
+        const uint32_t s = seq_.load(std::memory_order_relaxed);
+        seq_.store(s + 1u, std::memory_order_seq_cst);
+        for (size_t i = 0; i < kNumWords; ++i) {
+            words_[i].store(buf[i], std::memory_order_relaxed);
+        }
+        seq_.store(s + 2u, std::memory_order_release);
+    }
+
+    bool tryLoad(T& dst) const noexcept {
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            const uint32_t s1 = seq_.load(std::memory_order_acquire);
+            if ((s1 & 1u) != 0u) continue;
+            uint32_t buf[kNumWords]{};
+            for (size_t i = 0; i < kNumWords; ++i) {
+                buf[i] = words_[i].load(std::memory_order_relaxed);
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint32_t s2 = seq_.load(std::memory_order_relaxed);
+            if (s1 == s2) {
+                std::memcpy(&dst, buf, sizeof(T));
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    std::atomic<uint32_t> seq_{0};
+    std::array<std::atomic<uint32_t>, kNumWords> words_{};
+};
 
 struct SamplerBuffer {
     std::array<float, kSamplerMaxFrames> left{};
@@ -96,6 +146,16 @@ public:
     void setChannelSlide(int midiChannel, float slide01) noexcept;
     void setChannelPitchBend(int midiChannel, float semitones) noexcept;
 
+    // Audio-thread-only MIDI helpers: uses a dedicated SPSC queue written only from the audio
+    // callback so host MIDI events never share a producer index with UI/JS event triggers.
+    void audioNoteOn(int midiNote, float velocity, int explicitVertexId = -1, int midiChannel = 0) noexcept;
+    void audioNoteOff(int midiNote, int midiChannel = 0) noexcept;
+    void audioSetSustainPedal(bool down) noexcept;
+    void audioAllNotesOff() noexcept;
+    void audioSetChannelPressure(int midiChannel, float pressure01) noexcept;
+    void audioSetChannelSlide(int midiChannel, float slide01) noexcept;
+    void audioSetChannelPitchBend(int midiChannel, float semitones) noexcept;
+
     // Real-time audio callback: 100% lock-free and zero heap allocation.
     void processBlock(float* outL, float* outR, int numFrames) noexcept;
 
@@ -130,6 +190,8 @@ private:
         float pitchScale = 1.0f;
         float energy = 0.0f;
         float bowEnv = 0.0f;
+        float bowDcIn = 0.0f;
+        float bowDcOut = 0.0f;
         float breathEnv = 0.0f;
         // MPE per-note expression state.
         int midiChannel = 0;
@@ -171,6 +233,8 @@ private:
         // Bridge-velocity weights for the first kBridgeModes modal slots.
         std::array<float, 8> bridgeW{};
         float ownBridge = 0.0f; // persisted own bridge contribution (previous block end)
+        float lastOutL = 0.0f;
+        float lastOutR = 0.0f;
 
         // Forge -> Sampler playback state (plain PODs: RT-safe)
         bool isSamplerVoice = false;
@@ -201,7 +265,10 @@ private:
         int channel = 0;
     };
 
+    void applyEvent(const Event& e, bool fxMode) noexcept;
     void drainEvents(bool fxMode = false) noexcept;
+    bool consumePublishedBank() noexcept;
+    bool consumePublishedSampler() noexcept;
     void handleNoteOn(int midiNote, float velocity, int explicitVertexId, bool forceFixedPitch,
                       int midiChannel = 0) noexcept;
     void handleNoteOff(int midiNote, int midiChannel) noexcept;
@@ -218,6 +285,9 @@ private:
                                   float hammerForce, float dt, float& outDirectL,
                                   float& outDirectR, float& outBodyTap) noexcept;
     static void applyNonlinearCascade(VoiceModalBank& modal, float nonlin) noexcept;
+    static constexpr int kWaveRingSize = 4096;
+    static constexpr int kWaveRingMask = kWaveRingSize - 1;
+    void fillAdaptiveWaveform(VisualTelemetry& vt, float hintFreqHz) const noexcept;
     PhysicalHammerSpec resolvePhysicalHammerSpec(const ModalBankData& bank,
                                                  float velocity,
                                                  float hardness) const noexcept;
@@ -232,36 +302,49 @@ private:
     float dcInL_ = 0.0f, dcOutL_ = 0.0f;
     float dcInR_ = 0.0f, dcOutR_ = 0.0f;
     float limiterEnv_ = 0.0f;
+    float clickTailL_ = 0.0f;
+    float clickTailR_ = 0.0f;
+    float clickDecay_ = 0.993f;
+    float prevBlockVoiceL_ = 0.0f;
+    float prevBlockVoiceR_ = 0.0f;
 
     // Previous-sample raw and tanh-bounded sum of top-8-mode bridge velocities over all active voices.
     float sharedBridgeVel_ = 0.0f;
     float bridgeRawSum_ = 0.0f;
 
-    // Triple-buffered ModalBankData slots allocated once in constructor.
+    // Wait-free triple-buffered ModalBankData slots allocated once in constructor.
+    // Bit 2 = dirty flag (new slot ready in middle slot), bits 0..1 = middle slot index.
     std::array<std::unique_ptr<ModalBankData>, kNumBankSlots> bankSlots_;
-    std::atomic<int> publishedBankSlot_{0};
+    std::atomic<uint8_t> bankTripleState_{1u};
+    std::atomic<int> bankLastCommittedSlot_{0};
     int currentAudioSlot_ = 0;
-    int stagingSlot_ = 1;
+    int bankWorkerSlot_ = 2;
     int crossfadeRemaining_ = 0;
     int crossfadeTotal_ = 480;
+    float fxClickTailL_ = 0.0f;
+    float fxClickTailR_ = 0.0f;
+    float prevFxWetL_ = 0.0f;
+    float prevFxWetR_ = 0.0f;
 
-    // Lock-free parameter double-buffer (seq-lock style or atomic-index swap)
-    std::array<SynthParams, 2> paramBuffers_{};
-    std::atomic<int> publishedParamIdx_{0};
+    // Wait-free seqlock parameter snapshots
+    AtomicSeqBox<SynthParams> paramBox_{};
+    SynthParams cachedAudioParams_{};
 
-    // Lock-free SI physical hammer spec double-buffer
-    std::array<PhysicalHammerSpec, 2> physHammerBuffers_{};
-    std::atomic<int> activePhysHammerIndex_{0};
+    // Wait-free seqlock SI physical hammer spec
+    AtomicSeqBox<PhysicalHammerSpec> physHammerBox_{};
     std::atomic<bool> useExplicitPhysHammer_{false};
 
-    SpscQueue<Event, 1024> eventQueue_;
+    SpscQueue<Event, 1024> eventQueue_;      // non-RT / UI / JS / external triggers -> Audio
+    SpscQueue<Event, 1024> audioEventQueue_; // DAW audio-thread MIDI -> AudioEngine (isolated SPSC)
     std::array<Voice, kMaxVoices> voices_{};
     AcousticSpace space_;
 
-    // Pre-allocated double-buffered Sweet-Spot Sampler + offline capture voice
-    std::array<std::unique_ptr<SamplerBuffer>, 2> samplerSlots_;
-    std::atomic<int> publishedSamplerSlot_{0};
+    // Pre-allocated wait-free triple-buffered Sweet-Spot Sampler + offline capture voice
+    std::array<std::unique_ptr<SamplerBuffer>, kNumSamplerSlots> samplerSlots_;
+    std::atomic<uint8_t> samplerTripleState_{1u};
+    std::atomic<int> publishedSamplerViewSlot_{0};
     int currentSamplerSlot_ = 0;
+    int samplerWorkerSlot_ = 2;
     std::unique_ptr<Voice> captureVoice_;
 
     // Pre-allocated Corpus-style stereo 3D Resonator FX banks & input conditioning (POD, zero RT alloc)
@@ -273,7 +356,9 @@ private:
     float fxLastStrikeU_ = -1.0f;
     float fxLastStrikeV_ = -1.0f;
     float fxLastAngle_ = -1.0f;
+    float fxLastAzimuth_ = -1.0f;
     float fxLastDamp_ = -1.0f;
+    float fxLastHandDamping_ = -1.0f;
     float fxLastBright_ = -1.0f;
     float fxLastWidth_ = -1.0f;
     float fxLastBend_ = 0.0f;
@@ -284,7 +369,7 @@ private:
     // Lock-free visual telemetry double-buffer
     std::array<VisualTelemetry, 2> visBuffers_{};
     std::atomic<int> visPublishedIdx_{0};
-    std::array<float, 256> waveRing_{};
+    std::array<float, kWaveRingSize> waveRing_{};
     int waveWritePos_ = 0;
     int lastStrikeVertex_ = 0;
     float strikeFlash_ = 0.0f;

@@ -20,6 +20,7 @@ export interface SupportSpecJson {
 
 export interface InstrumentSpecJson {
   presetId: number;
+  presetName?: string;
   bodyType: number;
   boundary: number;
   lengthM: number;
@@ -79,13 +80,16 @@ export interface SynthParamsJson {
   roomType?: number;
   roomMix?: number;
   roomSize?: number;
+  roomDecay?: number;
   playMode?: number;
   samplerRoot?: number;
   samplerAttack?: number;
   samplerRelease?: number;
   samplerLoop?: boolean;
   strikeAngle?: number;
+  strikeAzimuth?: number;
   surfaceTexture?: number;
+  handDamping?: number;
   fxMix?: number;
   fxInputGain?: number;
   fxInputHpf?: number;
@@ -128,6 +132,7 @@ export interface SolvedMeshBundle {
   materialRoughness: number;
   materialId?: number;
   bodyType?: number;
+  boundary?: number;
   presetName?: string;
   stringMaterial?: number;
   stringGaugeMm?: number;
@@ -171,7 +176,10 @@ export const PARAM_ID_MAP: Record<keyof SynthParamsJson, number> = {
   fxMix: 24,
   fxInputGain: 25,
   fxInputHpf: 26,
-  physicsMode: 27
+  physicsMode: 27,
+  strikeAzimuth: 28,
+  handDamping: 29,
+  roomDecay: 30
 };
 
 export interface CaptureResult {
@@ -197,11 +205,16 @@ export interface FormantBridge {
     audioReady: boolean;
     pluginMode?: 'instrument' | 'fx';
     license?: LicenseStatus;
+    currentParams?: Partial<SynthParamsJson>;
+    currentSpec?: InstrumentSpecJson;
+    compareSlotsJson?: string;
   }>;
   unlockAudio(): Promise<boolean>;
   solveSpec(spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
   solveCustomMesh(bytes: Uint8Array, filename: string, spec: InstrumentSpecJson): Promise<SolvedMeshBundle>;
   setParam(key: keyof SynthParamsJson, value: number | boolean): void;
+  beginParamGesture?(key: keyof SynthParamsJson): void;
+  endParamGesture?(key: keyof SynthParamsJson): void;
   applyAllParams(synth: SynthParamsJson): void;
   noteOn(midiNote: number, velocity: number, vertexId?: number): void;
   noteOff(midiNote: number): void;
@@ -215,6 +228,9 @@ export interface FormantBridge {
   requestWindowSize?(width: number, height: number): void;
   onTelemetry(cb: (frame: VisualTelemetryFrame) => void): void;
   onSolvedFromHost?(cb: (bundle: SolvedMeshBundle) => void): void;
+  onHostParamSync?(cb: (params: Partial<SynthParamsJson>) => void): void;
+  onHostSpecSync?(cb: (spec: InstrumentSpecJson) => void): void;
+  saveCompareSlots?(json: string): void;
   activateLicense?(key: string): Promise<LicenseStatus>;
   deactivateLicense?(): Promise<LicenseStatus>;
   openExternalUrl?(url: string): void;

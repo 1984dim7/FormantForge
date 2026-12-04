@@ -14,9 +14,11 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
-class FormantForgeProcessor final : public juce::AudioProcessor {
+class FormantForgeProcessor final : public juce::AudioProcessor,
+                                    private juce::AudioProcessorValueTreeState::Listener {
 public:
     FormantForgeProcessor();
     ~FormantForgeProcessor() override;
@@ -53,26 +55,40 @@ public:
     juce::AudioProcessorValueTreeState& getApvts() noexcept { return apvts_; }
     ff::dsp::AudioEngine& getAudioEngine() noexcept { return audioEngine_; }
 
-    void requestSpecSolve(const ff::InstrumentSpec& spec);
+    void requestSpecSolve(const ff::InstrumentSpec& spec, uint64_t reqId = 0);
     void requestCustomMeshSolve(std::vector<uint8_t> bytes,
                                 const juce::String& filename,
-                                const ff::InstrumentSpec& spec);
+                                const ff::InstrumentSpec& spec,
+                                uint64_t reqId = 0);
     void setParamFromUi(int paramId, float value);
+    void beginParamGesture(int paramId);
+    void endParamGesture(int paramId);
+
+    juce::var getAllParamsVar() const;
+    juce::var consumeDirtyParamsVar();
+    juce::var getLatestSpecVar() const;
+    bool copyLatestHostSpecIfNewer(uint64_t& inOutRevision, juce::var& outSpecVar) const;
+    void setCompareSlotsJson(const juce::String& json);
+    juce::String getCompareSlotsJson() const;
+    void refreshLicenseStatus(bool licensed) noexcept;
 
     juce::var getFactoryPresetsVar() const;
     bool copyLatestSolvedPayloadIfNewer(uint64_t& inOutRevision, juce::var& outPayload) const;
     void requestCaptureSweetSpot(int rootNote, float velocity);
     bool copyLatestCaptureResultIfNewer(uint64_t& inOutRevision, juce::var& outPayload) const;
     juce::MemoryBlock buildCapturedWavBlock() const;
+    void getCapturedMeta(bool& outValid, int& outFrames, double& outSampleRate) const;
 
     static ff::InstrumentSpec parseSpecVar(const juce::var& v, const ff::InstrumentSpec& fallback);
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void parameterChanged(const juce::String& parameterID, float newValue) override;
     void femWorkerLoop();
     static juce::var serializeSolutionVar(const ff::MeshData& mesh,
                                           const ff::ModalSnapshot& snap,
-                                          const ff::InstrumentSpec& spec);
+                                          const ff::InstrumentSpec& spec,
+                                          uint64_t reqId = 0);
 
     // MPE / MIDI expression routing state (audio thread only, plain POD => allocation free).
     struct MidiExpressionState {
@@ -94,6 +110,13 @@ private:
     ff::dsp::AudioEngine audioEngine_;
     juce::AudioProcessorValueTreeState apvts_;
     std::array<std::atomic<float>*, static_cast<size_t>(ff::ParamId::Count)> rawParamPtrs_{};
+    std::unordered_map<juce::String, int> paramKeyToId_;
+    std::atomic<uint64_t> dirtyParamMask_{0};
+    std::atomic<int> uiParamWriteDepth_{0};
+
+    std::atomic<bool> isLicensed_{true};
+    double hostSampleRate_ = 48000.0;
+    uint64_t demoSampleCounter_ = 0;
 
     int currentProgram_ = 0;
 
@@ -106,6 +129,7 @@ private:
     int captureRootNote_ = 60;
     float captureVelocity_ = 0.92f;
     bool femQuit_ = false;
+    uint64_t pendingSolveReqId_ = 0;
     ff::InstrumentSpec pendingSpec_;
     bool hasCustomMesh_ = false;
     std::vector<uint8_t> pendingMeshBytes_;
@@ -113,11 +137,25 @@ private:
 
     mutable std::mutex uiStateMutex_;
     ff::InstrumentSpec activeSpec_;
+    ff::InstrumentSpec latestRequestedSpec_;
+    bool savedIsCustomMesh_ = false;
+    std::vector<uint8_t> savedCustomMeshBytes_;
+    juce::String savedCustomMeshName_;
     juce::var solvedMeshPayload_;
     juce::var capturePayload_;
     juce::String compareSlotsJson_;
     std::atomic<uint64_t> solvedRevision_{0};
     std::atomic<uint64_t> captureRevision_{0};
+    std::atomic<uint64_t> hostSpecRevision_{0};
+
+    // Protected cache for Sweet-Spot Sampler WAV export (worker writes, UI reads — never blocks audio).
+    mutable std::mutex samplerExportMutex_;
+    juce::MemoryBlock capturedWavCache_;
+    int capturedFramesCache_ = 0;
+    double capturedSampleRateCache_ = 48000.0;
+    bool capturedValidCache_ = false;
+    int lastCaptureRootNote_ = 60;
+    float lastCaptureVelocity_ = 0.92f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FormantForgeProcessor)
 };

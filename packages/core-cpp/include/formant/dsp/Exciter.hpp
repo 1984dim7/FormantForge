@@ -250,15 +250,43 @@ struct HammerExciter {
     }
 };
 
-// Friedlander nonlinear stick-slip bow friction curve
-inline float computeBowForce(float velocity, float hardness, float bodyVelApprox, float& bowEnv, bool held) noexcept {
+// Friedlander nonlinear stick-slip bow friction curve (normalized + optional DC blocker)
+inline float computeBowForce(float velocity,
+                             float hardness,
+                             float bodyVelApprox,
+                             float& bowEnv,
+                             bool held,
+                             float dt = 1.0f / 48000.0f,
+                             float* dcIn = nullptr,
+                             float* dcOut = nullptr) noexcept {
+    const float safeDt = std::max(dt, 1.0e-6f);
     const float target = held ? velocity : 0.0f;
-    bowEnv += (target - bowEnv) * 0.0018f;
-    if (bowEnv < 1e-4f) return 0.0f;
+    const float envK = 1.0f - std::exp(-safeDt / 0.0115f);
+    bowEnv += (target - bowEnv) * envK;
+    if (bowEnv < 1e-4f) {
+        if (dcIn && dcOut) {
+            const float r = std::exp(-2.0f * 3.14159265f * 3.5f * safeDt);
+            const float y = -(*dcIn) + r * (*dcOut);
+            *dcIn = 0.0f;
+            *dcOut = std::isfinite(y) ? y : 0.0f;
+            return *dcOut;
+        }
+        return 0.0f;
+    }
     const float vBow = 0.35f + 0.65f * hardness;
-    const float vRel = vBow - bodyVelApprox;
+    // Unit small-signal slope (0.45 * 2.2222 == 1.0) so self-oscillation threshold matches calibration while clamping spikes
+    const float normVel = std::tanh(bodyVelApprox * 0.45f) * 2.22222f;
+    const float vRel = vBow - normVel;
     const float friction = vRel / (0.18f + 1.85f * vRel * vRel);
-    return bowEnv * friction * 0.16f;
+    const float raw = bowEnv * friction * 0.16f;
+    if (dcIn && dcOut) {
+        const float r = std::exp(-2.0f * 3.14159265f * 3.5f * safeDt);
+        const float y = raw - (*dcIn) + r * (*dcOut);
+        *dcIn = raw;
+        *dcOut = std::isfinite(y) ? std::clamp(y, -1.5f, 1.5f) : 0.0f;
+        return *dcOut;
+    }
+    return raw;
 }
 
 } // namespace ff::dsp

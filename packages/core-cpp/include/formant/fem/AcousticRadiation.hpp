@@ -23,8 +23,8 @@ std::complex<double> computeUnbaffledModeTransfer(const MeshData& mesh,
                                                  const std::vector<Vec3f>& vertexDisp3D,
                                                  double omega,
                                                  const Vec3& micPos,
-                                                 double rhoAir = 1.21,
-                                                 double cAir = 343.0);
+                                                 double rhoAir = kAirDensityKgM3,
+                                                 double cAir = kSpeedOfSoundMps);
 
 // Convenience overload for scalar normal velocity fields (e.g. analytical piston/ribbon checks).
 std::complex<double> computeUnbaffledModeTransferScalar(const MeshData& mesh,
@@ -32,7 +32,7 @@ std::complex<double> computeUnbaffledModeTransferScalar(const MeshData& mesh,
                                                        const std::vector<float>& vertexNormalVel,
                                                        double omega,
                                                        const Vec3& micPos,
-                                                       double rhoAir = 1.21,
-                                                       double cAir = 343.0);
+                                                       double rhoAir = kAirDensityKgM3,
+                                                       double cAir = kSpeedOfSoundMps);
 
 } // namespace ff

@@ -54,7 +54,7 @@ std::complex<double> evaluateTransfer(const MeshData& mesh,
 
     for (size_t t = 0; t < nTri; ++t) {
         const SurfaceTriangle& st = mesh.surfaceTriangles[t];
-        if (st.area <= 1e-12) continue;
+        if (!st.isRadiatingStructural || st.area <= 1e-12) continue;
 
         const double vn = getTriVn(st, t);
         if (vn == 0.0) continue;
@@ -110,6 +110,7 @@ RadiationPatchData precomputeRadiationPatches(const MeshData& mesh) {
             data.triNormals[t] = (v1 - v0).cross(v2 - v0).normalized();
         }
 
+        if (!st.isRadiatingStructural) continue;
         for (int e = 0; e < 3; ++e) {
             const int a = st.v[e];
             const int b = st.v[(e + 1) % 3];
@@ -151,7 +152,7 @@ RadiationPatchData precomputeRadiationPatches(const MeshData& mesh) {
     std::queue<size_t> q;
 
     for (size_t start = 0; start < nTri; ++start) {
-        if (triPatch[start] >= 0) continue;
+        if (!mesh.surfaceTriangles[start].isRadiatingStructural || triPatch[start] >= 0) continue;
         const int patchId = static_cast<int>(patches.size());
         patches.emplace_back();
         triPatch[start] = patchId;

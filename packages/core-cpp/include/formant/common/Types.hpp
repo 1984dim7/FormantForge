@@ -10,6 +10,8 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 6.28318530717958647692;
 constexpr float kPiF = 3.14159265358979323846f;
 constexpr float kTwoPiF = 6.28318530717958647692f;
+constexpr double kSpeedOfSoundMps = 343.0; // Dry air at 20 C [m/s]
+constexpr double kAirDensityKgM3 = 1.204;  // Dry air at 20 C, 1 atm [kg/m^3]
 
 struct Vec3 {
     double x = 0.0;

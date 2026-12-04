@@ -28,7 +28,7 @@ alignas(16) float g_outR[kMaxBlockFrames];
 alignas(16) float g_visFlat[kVisualModeCount + 4 + kVisualWaveSamples];
 
 // Flat staging transfer buffers (eliminates any C++/JS struct layout coupling)
-constexpr int kMaxUploadF32 = 5 + kMaxModes * 7 + kMaxSpatialSlots * kMaxModes * 3;
+constexpr int kMaxUploadF32 = 8 + kMaxModes * 7 + kMaxSpatialSlots * kMaxModes * 3;
 constexpr int kMaxUploadU16 = kMaxMeshVertices + kUvGridSize * kUvGridSize;
 alignas(16) float g_uploadF32[kMaxUploadF32];
 alignas(16) uint16_t g_uploadU16[kMaxUploadU16];

@@ -22,4 +22,16 @@ bool assembleHexElement(const Vec3 p[8],
                         Eigen::Matrix<double, 24, 24>& outKe,
                         Eigen::Matrix<double, 24, 24>& outMe);
 
+// Integrates mode-specific thermoelastic quantities for a 3D hexahedral element (condensed incompatible modes):
+//   sumTrSigmaSq     += int_V (sigma_xx + sigma_yy + sigma_zz)^2 dV
+//   sumStrainEnergy2 += int_V (eps : sigma) dV
+//   sumGradTrSigmaSq += int_V |grad(sigma_xx + sigma_yy + sigma_zz)|^2 dV
+// Used by SparseFemSolver to distinguish pure torsion/shear (p3d ~ 0) and width-bending (h_eff ~ width) in 3D solids.
+bool accumulateHexModeThermoelastic(const Vec3 p[8],
+                                    const std::array<std::array<double, 6>, 6>& D,
+                                    const Eigen::Matrix<double, 24, 1>& ue,
+                                    double& sumTrSigmaSq,
+                                    double& sumStrainEnergy2,
+                                    double& sumGradTrSigmaSq);
+
 } // namespace ff

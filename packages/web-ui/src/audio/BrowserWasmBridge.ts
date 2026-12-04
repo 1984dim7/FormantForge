@@ -26,6 +26,7 @@ export class BrowserWasmBridge implements FormantBridge {
   private fxCustomBuffer: AudioBuffer | null = null;
   private pendingBank: SolvedMeshBundle | null = null;
   private pendingParams: SynthParamsJson | null = null;
+  private pendingNoteEvents: Array<() => void> = [];
   private recorder: WavRecorder | null = null;
   readonly canRecord = true;
   private telemetryCb: ((frame: VisualTelemetryFrame) => void) | null = null;
@@ -77,6 +78,10 @@ export class BrowserWasmBridge implements FormantBridge {
           if (this.pendingBank) this.uploadBankToWorklet(this.pendingBank);
           if (this.pendingParams) this.applyAllParams(this.pendingParams);
           this.workletNode?.port.postMessage({ type: 'set-fx-mode', enabled: this.fxModeEnabled });
+          if (this.pendingNoteEvents.length > 0) {
+            const queued = this.pendingNoteEvents.splice(0);
+            for (const fn of queued) fn();
+          }
         } else if (msg.type === 'telemetry' && this.telemetryCb) {
           this.telemetryCb({
             modeEnergy: msg.modeEnergy,
@@ -165,21 +170,44 @@ export class BrowserWasmBridge implements FormantBridge {
     });
   }
 
+  private enqueueNoteEvent(fn: () => void): void {
+    if (this.pendingNoteEvents.length >= 16) this.pendingNoteEvents.shift();
+    this.pendingNoteEvents.push(fn);
+  }
+
   noteOn(midiNote: number, velocity: number, vertexId = -1): void {
+    const send = () => {
+      this.workletNode?.port.postMessage({ type: 'note-on', note: midiNote, velocity, vertexId });
+    };
     void this.unlockAudio();
-    if (!this.workletNode || !this.workletReady) return;
-    this.workletNode.port.postMessage({ type: 'note-on', note: midiNote, velocity, vertexId });
+    if (!this.workletNode || !this.workletReady) {
+      this.enqueueNoteEvent(send);
+      return;
+    }
+    send();
   }
 
   noteOff(midiNote: number): void {
-    if (!this.workletNode || !this.workletReady) return;
-    this.workletNode.port.postMessage({ type: 'note-off', note: midiNote });
+    const send = () => {
+      this.workletNode?.port.postMessage({ type: 'note-off', note: midiNote });
+    };
+    if (!this.workletNode || !this.workletReady) {
+      if (this.pendingNoteEvents.length > 0) this.enqueueNoteEvent(send);
+      return;
+    }
+    send();
   }
 
   strikeVertex(vertexId: number, velocity: number, midiNote = -1): void {
+    const send = () => {
+      this.workletNode?.port.postMessage({ type: 'strike-vertex', vertexId, velocity, midiNote });
+    };
     void this.unlockAudio();
-    if (!this.workletNode || !this.workletReady) return;
-    this.workletNode.port.postMessage({ type: 'strike-vertex', vertexId, velocity, midiNote });
+    if (!this.workletNode || !this.workletReady) {
+      this.enqueueNoteEvent(send);
+      return;
+    }
+    send();
   }
 
   setSustain(down: boolean): void {

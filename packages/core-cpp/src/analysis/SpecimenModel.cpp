@@ -34,6 +34,25 @@ bool materialIdFromName(const std::string& name, MaterialId& id) {
         {"titanium", MaterialId::TitaniumGrade5}, {"gold", MaterialId::PureGold24K},
         {"obsidian", MaterialId::VolcanicObsidian}, {"diamond", MaterialId::SingleCrystalDiamond},
         {"ice", MaterialId::GlacialIce},         {"custom", MaterialId::CustomMaterial},
+        {"cedar", MaterialId::WesternRedCedar},  {"western-red-cedar", MaterialId::WesternRedCedar},
+        {"maple", MaterialId::FlamedMaple},      {"flamed-maple", MaterialId::FlamedMaple},
+        {"bamboo", MaterialId::MosoBamboo},      {"moso-bamboo", MaterialId::MosoBamboo},
+        {"brass", MaterialId::CartridgeBrass},   {"cartridge-brass", MaterialId::CartridgeBrass},
+        {"copper", MaterialId::PureCopper},      {"porcelain", MaterialId::FinePorcelain},
+        {"ceramic", MaterialId::FinePorcelain},  {"carbon", MaterialId::CarbonFiber},
+        {"carbon-fiber", MaterialId::CarbonFiber}, {"cast-iron", MaterialId::CastIron},
+        {"acrylic", MaterialId::OpticalAcrylic},
+        {"beryllium", MaterialId::PureBeryllium}, {"tungsten", MaterialId::PureTungsten},
+        {"wolfram", MaterialId::PureTungsten},   {"metallic-glass", MaterialId::BulkMetallicGlass},
+        {"vitreloy", MaterialId::BulkMetallicGlass}, {"paulownia", MaterialId::PaulowniaKiri},
+        {"kiri", MaterialId::PaulowniaKiri},     {"lead-crystal", MaterialId::LeadCrystalGlass},
+        {"lead", MaterialId::PureLead},          {"sanukite", MaterialId::Sanukite},
+        {"meteorite", MaterialId::MuonionalustaIron}, {"silicon", MaterialId::SingleCrystalSilicon},
+        {"rawhide", MaterialId::StretchedRawhide}, {"ivory", MaterialId::MammothIvory},
+        {"bismuth", MaterialId::BismuthCrystal}, {"auxetic", MaterialId::AuxeticMetamaterial},
+        {"aerogel", MaterialId::SilicaAerogel},  {"elastomer", MaterialId::AcousticElastomer},
+        {"graphite", MaterialId::PyrolyticGraphite}, {"nitinol", MaterialId::NitinolNiTi},
+        {"uranium-glass", MaterialId::UraniumGlass},
     };
     const std::string n = lowerCase(name);
     for (const auto& e : table) {
@@ -344,8 +363,8 @@ bool parseSpecimenJson(const std::string& text, SpecimenSpec& out, std::string& 
         mat.specificHeatJKgK = overrides->numberOr("specific_heat_J_kgK", mat.specificHeatJKgK);
         mat.intrinsicLossFactor = overrides->numberOr("intrinsic_loss_factor", mat.intrinsicLossFactor);
     }
-    if (!(mat.poissonRatio > 0.0 && mat.poissonRatio < 0.5)) {
-        error = "\"poisson_ratio\" must be between 0 and 0.5";
+    if (!(mat.poissonRatio > -0.95 && mat.poissonRatio < 0.5)) {
+        error = "\"poisson_ratio\" must be between -0.95 and 0.5";
         return false;
     }
     if (!(mat.transverseRatio > 0.0 && mat.transverseRatio <= 1.0)) {

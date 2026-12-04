@@ -5,9 +5,13 @@
 #include "formant/schema/ParamRegistry.hpp"
 #include <cassert>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <random>
+#include <tuple>
 #include <vector>
 
 using namespace ff;
@@ -479,6 +483,51 @@ void testRevolvedBellCylindricalUVs() {
     std::cout << "[Physics] RevolvedBell cylindrical UV verified (u in [" << minU << ", " << maxU << "], v lip=0..crown=1).\n";
 }
 
+void testAllMaterialPresetsFiniteModes() {
+    for (int idInt = 0; idInt <= 39; ++idInt) {
+        InstrumentSpec plate;
+        plate.bodyType = BodyGeneratorType::RectangularPlate;
+        plate.boundary = BoundaryCondition::ClampedRim;
+        plate.lengthM = 0.42;
+        plate.widthM = 0.28;
+        plate.thicknessM = 0.008;
+        plate.meshDensity = 8;
+        plate.maxFemModes = 12;
+        plate.statisticalTailModes = 0;
+        plate.material = getMaterialPreset(static_cast<MaterialId>(idInt));
+
+        const MeshData mesh = buildParametricInstrumentMesh(plate);
+        const ModalSnapshot snap = SparseFemSolver::solve(mesh, plate);
+        FF_CHECK(snap.femModeCount >= 4);
+        FF_CHECK(std::isfinite(snap.modes[0].frequencyHz) && snap.modes[0].frequencyHz > 1.0);
+
+        InstrumentSpec bar;
+        bar.bodyType = BodyGeneratorType::ArchMarimbaBar;
+        bar.boundary = BoundaryCondition::MarimbaNodes;
+        bar.lengthM = 0.36;
+        bar.widthM = 0.064;
+        bar.thicknessM = 0.022;
+        bar.undercutDepth = 0.45;
+        bar.meshDensity = 8;
+        bar.maxFemModes = 8;
+        bar.statisticalTailModes = 0;
+        bar.material = getMaterialPreset(static_cast<MaterialId>(idInt));
+        const MeshData bMesh = buildParametricInstrumentMesh(bar);
+        const ModalSnapshot bSnap = SparseFemSolver::solve(bMesh, bar);
+        FF_CHECK(bSnap.femModeCount >= 4);
+        FF_CHECK(std::isfinite(bSnap.modes[0].frequencyHz) && bSnap.modes[0].frequencyHz > 1.0);
+    }
+
+    // Verify Nitinol temperature phase shift changes stiffness significantly between cold and hot
+    MaterialParams coldNi = getMaterialPreset(MaterialId::NitinolNiTi);
+    coldNi.ambientTempK = 260.0;
+    const double blendHot = 0.5 * (1.0 + std::tanh((340.0 - 295.0) / 14.0));
+    const double eHot = 2.8e10 + (8.3e10 - 2.8e10) * blendHot;
+    FF_CHECK(eHot > coldNi.youngsModulusPa * 1.4);
+
+    std::cout << "[Physics] All 40 material presets (0..39) solved finitely on Shell & Hex8 elements.\n";
+}
+
 int main() {
     testStiffnessScaling();
     testThinSoundboardAndRibs();
@@ -490,6 +539,7 @@ int main() {
     testGuitarAndViolinBodies();
     testOutlineShellPhysics();
     testRevolvedBellCylindricalUVs();
+    testAllMaterialPresetsFiniteModes();
     std::cout << "[PASS] All physics & FEM tests passed.\n";
     return 0;
 }

@@ -30,7 +30,7 @@ double invert3x3(const double m[3][3], double inv[3][3]) {
 
 std::array<std::array<double, 6>, 6> buildOrthotropicElasticity(const MaterialParams& mat) {
     const double E1 = std::max(mat.youngsModulusPa, 1e6);
-    const double nu = std::clamp(mat.poissonRatio, 0.05, 0.45);
+    const double nu = std::clamp(mat.poissonRatio, -0.45, 0.475);
     const double ratio = std::clamp(mat.transverseRatio, 0.03, 1.0);
     const double E2 = E1 * ratio;
 
@@ -60,6 +60,21 @@ std::array<std::array<double, 6>, 6> buildOrthotropicElasticity(const MaterialPa
             for (int j = 0; j < 3; ++j) Dm(i, j) = (i == j) ? lame1 + 2.0 * lame2 : lame1;
             Dm(i + 3, i + 3) = lame2;
         }
+    }
+
+    // Rotate 6x6 orthotropic elasticity matrix about Y (X-Z plane) by grainAngleDeg to match ShellElement.
+    if (std::abs(mat.grainAngleDeg) > 1e-9) {
+        const double ang = mat.grainAngleDeg * (kPi / 180.0);
+        const double c = std::cos(ang);
+        const double s = std::sin(ang);
+        Eigen::Matrix<double, 6, 6> T = Eigen::Matrix<double, 6, 6>::Zero();
+        T(0, 0) = c * c;        T(0, 2) = s * s;        T(0, 5) = c * s;
+        T(1, 1) = 1.0;
+        T(2, 0) = s * s;        T(2, 2) = c * c;        T(2, 5) = -c * s;
+        T(3, 3) = c;            T(3, 4) = s;
+        T(4, 3) = -s;           T(4, 4) = c;
+        T(5, 0) = -2.0 * c * s; T(5, 2) = 2.0 * c * s;  T(5, 5) = c * c - s * s;
+        Dm = (T.transpose() * Dm * T).eval();
     }
 
     std::array<std::array<double, 6>, 6> D{};

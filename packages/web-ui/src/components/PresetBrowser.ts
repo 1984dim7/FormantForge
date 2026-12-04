@@ -1,64 +1,45 @@
-import { InstrumentCategory, Lang, t } from '../config/i18n';
+import { Lang, t } from '../config/i18n';
+import { PresetPreviewRenderer, PreviewTargetMeta } from './PresetPreviewRenderer';
+
+export type WorkbenchTab = 'shape' | 'material';
+export type MaterialCategoryFilter = 'all' | 'wood' | 'metal' | 'glass' | 'exotic';
 
 export interface PresetCatalogItem {
   key: string;
   slug: string;
   name: string;
-  category: Exclude<InstrumentCategory, 'all' | 'exotic'>;
+  category: string;
+  shapeFamily: number;
   isExotic: boolean;
   locked: boolean;
 }
 
+export interface ShapeOptionItem {
+  value: number;
+  labelEn: string;
+  labelJa: string;
+}
+
+export interface MaterialOptionItem {
+  value: number;
+  labelEn: string;
+  labelJa: string;
+  descEn: string;
+  descJa: string;
+  swatch: string;
+  group: 'wood' | 'metal' | 'glass' | 'exotic';
+  speedMs: number;
+  hasTripo?: boolean;
+}
+
 export interface PresetBrowserCallbacks {
   onSelect: (key: string) => void;
-  onCategoryChange: (cat: InstrumentCategory) => void;
+  onSelectShape: (bodyType: number) => void;
+  onSelectMaterial: (materialId: number) => void;
   onImportMesh: () => void;
 }
 
-function getSilhouetteSvg(slug: string, name: string): string {
-  const s = `${slug} ${name}`.toLowerCase();
-  if (s.includes('wine-glass') || s.includes('glass')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 3h10l-1 6.2c-.3 2.5-2 4.3-4 4.3s-3.7-1.8-4-4.3L7 3z"/><line x1="12" y1="13.5" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/></svg>`;
-  }
-  if (s.includes('skillet') || s.includes('pan')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="12" r="6"/><line x1="14.5" y1="12" x2="21.5" y2="12" stroke-width="2.2" stroke-linecap="round"/></svg>`;
-  }
-  if (s.includes('gong') || s.includes('tam-tam')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/></svg>`;
-  }
-  if (s.includes('bowl')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 10c0 5 3.6 8.5 8 8.5s8-3.5 8-8.5H4z"/><ellipse cx="12" cy="10" rx="8" ry="2"/></svg>`;
-  }
-  if (s.includes('bell') || s.includes('chime') || s.includes('drum')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 18h8l-1.3-9.2A3 3 0 0 0 12 6a3 3 0 0 0-2.7 2.8L8 18z"/><path d="M6.5 18h11"/><circle cx="12" cy="4.2" r="1"/></svg>`;
-  }
-  if (s.includes('guitar')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7.5 19c2.5 0 4.2-1.8 4-3.8-.2-1.4-.9-2-.3-3.1.6-1 2.2-1 2.6-2.8.3-1.4-.6-2.8-2-3.2-1.4-.4-2.8.5-3.2 2-.4 1.7.7 2.2.3 3.2-.5 1.1-1.9.9-2.8 2.4-.9 1.6-.6 5.3 1.4 5.3z"/><line x1="13" y1="8.5" x2="19.5" y2="3"/></svg>`;
-  }
-  if (s.includes('violin') || s.includes('cello')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8.5 19.5c2 0 3.3-1.2 3.1-2.8-.2-1.2-1-1.8-.4-2.8.5-.9 1.8-.9 2.2-2.4.3-1.2-.5-2.4-1.7-2.7-1.2-.3-2.4.4-2.7 1.7-.4 1.5.5 2 .2 2.8-.4.9-1.5.8-2.2 2-.8 1.4-.3 4.2 1.5 4.2z"/><line x1="12.5" y1="9" x2="18" y2="3.5"/></svg>`;
-  }
-  if (s.includes('flute') || s.includes('clarinet') || s.includes('oboe') || s.includes('tubular')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="4" y1="16" x2="20" y2="8" stroke-width="2.4" stroke-linecap="round"/><circle cx="9.5" cy="13.2" r="0.8" fill="currentColor"/><circle cx="13" cy="11.5" r="0.8" fill="currentColor"/><circle cx="16.5" cy="9.8" r="0.8" fill="currentColor"/></svg>`;
-  }
-  if (s.includes('marimba') || s.includes('glockenspiel')) {
-    return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="6" width="16" height="4" rx="1"/><rect x="6" y="13" width="12" height="4" rx="1"/></svg>`;
-  }
-  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 17c0-6 3-11 8.5-11C17 6 19 8.5 19 12c0 3-2 5-6 5H5z"/></svg>`;
-}
-
-function getMaterialSwatch(slug: string, name: string): string {
-  const s = `${slug} ${name}`.toLowerCase();
-  if (s.includes('gold')) return '#f4c855';
-  if (s.includes('bronze') || s.includes('gong') || s.includes('bell')) return '#d49d56';
-  if (s.includes('silver') || s.includes('titanium') || s.includes('iron') || s.includes('skillet')) return '#a8bdd4';
-  if (s.includes('crystal') || s.includes('ice') || s.includes('sapphire') || s.includes('diamond')) return '#6be8ff';
-  if (s.includes('obsidian') || s.includes('grenadilla')) return '#5d6d85';
-  if (s.includes('rosewood')) return '#8f4f38';
-  return '#d6a674';
-}
-
-function getJaSubtitle(slug: string): string {
+export function getJaSubtitle(slug: string): string {
   const map: Record<string, string> = {
     'grand-spruce-piano': 'グランドピアノ響板',
     'bronze-cathedral-bell': 'ブロンズ教会の鐘',
@@ -90,267 +71,655 @@ function getJaSubtitle(slug: string): string {
   return map[slug] ?? '';
 }
 
+export function getLocalizedPresetName(slug: string | null | undefined, fallbackName: string, lang: Lang): string {
+  if (lang === 'ja' && slug) {
+    const ja = getJaSubtitle(slug);
+    if (ja) return ja;
+  }
+  return fallbackName;
+}
+
+function getShortLabel(raw: string): string {
+  return raw.replace(/\s*\([^)]*\)\s*/g, '').trim() || raw;
+}
+
 /**
- * Dark-themed visual preset browser popover replacing the native white <select> popup
- * while keeping #library-select synchronized for existing keyboard steppers and callers.
+ * 2-Step Guided Instrument Workbench:
+ * Step 1: Shape Family (3D preview) -> Default Base Shape + Recreated Presets
+ * Step 2: Physical Material (Tripo 3D CG models & procedural specimens)
  */
 export class PresetBrowser {
+  private capsuleEl: HTMLDivElement;
   private triggerBtn: HTMLButtonElement;
-  private triggerIconEl: HTMLSpanElement;
+  private capThumbCanvas: HTMLCanvasElement;
   private triggerTextEl: HTMLSpanElement;
+  private matChipBtn: HTMLButtonElement;
+  private matChipDot: HTMLSpanElement;
+  private matChipLabel: HTMLSpanElement;
+  private shapeChipBtn: HTMLButtonElement;
+  private shapeChipLabel: HTMLSpanElement;
+
   private popoverEl: HTMLDivElement;
-  private searchInput: HTMLInputElement;
-  private tabsEl: HTMLDivElement;
-  private gridEl: HTMLDivElement;
-  private importBtn: HTMLButtonElement;
+  private wbTabsBar: HTMLDivElement;
+  private wbTabBtns: Record<WorkbenchTab, HTMLButtonElement>;
+  private closeBtn: HTMLButtonElement;
+
+  // Step 1: Shape & Presets
+  private shapePane: HTMLDivElement;
+  private shapeGroupLbl: HTMLDivElement;
+  private shapeGridEl: HTMLDivElement;
+  private shapeImportBtn: HTMLButtonElement;
+  private presetGroupLbl: HTMLDivElement;
+  private presetGridEl: HTMLDivElement;
+  private dimDetails: HTMLDetailsElement;
+  private dimSummaryEl: HTMLElement;
+  public readonly dimMountEl: HTMLDivElement;
+
+  // Step 2: Material & Physics (3D CG)
+  private materialPane: HTMLDivElement;
+  private matHeadRow: HTMLDivElement;
+  private matBackBtn: HTMLButtonElement;
+  private matFilterBar: HTMLDivElement;
+  private matGridEl: HTMLDivElement;
+  private matDetails: HTMLDetailsElement;
+  private matSummaryEl: HTMLElement;
+  public readonly matPhysicsMountEl: HTMLDivElement;
+
+  private previewRenderer = new PresetPreviewRenderer();
 
   private items: PresetCatalogItem[] = [];
+  private shapeOptions: ShapeOptionItem[] = [];
+  private materialOptions: MaterialOptionItem[] = [];
   private activeKey = '';
-  private activeCat: InstrumentCategory = 'all';
+  private selectedShapeFamily = 1;
+  private activeBodyType = 1;
+  private activeMaterialId = 1;
+  private activeMatFilter: MaterialCategoryFilter = 'all';
+  private activeTab: WorkbenchTab = 'shape';
   private lang: Lang = 'en';
   private isOpen = false;
   private callbacks: PresetBrowserCallbacks;
 
-  private readonly categories: Array<{ id: InstrumentCategory; i18nKey: Parameters<typeof t>[0] }> = [
-    { id: 'all', i18nKey: 'catAll' },
-    { id: 'everyday', i18nKey: 'catEveryday' },
-    { id: 'strings', i18nKey: 'catStrings' },
-    { id: 'percussion', i18nKey: 'catPercussion' },
-    { id: 'winds', i18nKey: 'catWinds' },
-    { id: 'exotic', i18nKey: 'catExotic' }
+  private readonly matFilters: Array<{ id: MaterialCategoryFilter; key: Parameters<typeof t>[0] }> = [
+    { id: 'all', key: 'wbMatAll' },
+    { id: 'wood', key: 'matGroupWood' },
+    { id: 'metal', key: 'matGroupMetal' },
+    { id: 'glass', key: 'matGroupGlass' },
+    { id: 'exotic', key: 'matGroupExotic' }
   ];
 
   constructor(hostContainer: HTMLElement, popoverRoot: HTMLElement, callbacks: PresetBrowserCallbacks) {
     this.callbacks = callbacks;
 
+    this.capsuleEl = document.createElement('div');
+    this.capsuleEl.className = 'ff-inst-capsule';
+
     this.triggerBtn = document.createElement('button');
     this.triggerBtn.type = 'button';
     this.triggerBtn.id = 'preset-trigger-btn';
-    this.triggerBtn.className = 'ff-preset-trigger';
+    this.triggerBtn.className = 'ff-cap-main';
     this.triggerBtn.setAttribute('aria-haspopup', 'dialog');
     this.triggerBtn.setAttribute('aria-expanded', 'false');
 
-    this.triggerIconEl = document.createElement('span');
-    this.triggerIconEl.className = 'ff-preset-trigger-ico';
+    this.capThumbCanvas = document.createElement('canvas');
+    this.capThumbCanvas.className = 'ff-cap-thumb';
+    this.capThumbCanvas.width = 48;
+    this.capThumbCanvas.height = 34;
+
     this.triggerTextEl = document.createElement('span');
-    this.triggerTextEl.className = 'ff-preset-trigger-label';
+    this.triggerTextEl.className = 'ff-cap-preset-name';
     this.triggerTextEl.textContent = 'Loading...';
+    this.triggerBtn.append(this.capThumbCanvas, this.triggerTextEl);
 
+    const sepA = document.createElement('span');
+    sepA.className = 'ff-cap-sep';
+
+    this.shapeChipBtn = document.createElement('button');
+    this.shapeChipBtn.type = 'button';
+    this.shapeChipBtn.id = 'wb-shape-chip';
+    this.shapeChipBtn.className = 'ff-cap-chip';
+    this.shapeChipLabel = document.createElement('span');
+    this.shapeChipLabel.className = 'ff-cap-chip-lbl';
+    this.shapeChipBtn.append(this.shapeChipLabel);
+
+    const dotSep = document.createElement('span');
+    dotSep.className = 'ff-cap-dot-sep';
+    dotSep.textContent = '→';
+
+    this.matChipBtn = document.createElement('button');
+    this.matChipBtn.type = 'button';
+    this.matChipBtn.id = 'wb-mat-chip';
+    this.matChipBtn.className = 'ff-cap-chip';
+    this.matChipDot = document.createElement('span');
+    this.matChipDot.className = 'ff-topbar-mat-dot';
+    this.matChipLabel = document.createElement('span');
+    this.matChipLabel.className = 'ff-cap-chip-lbl';
     const chev = document.createElement('span');
-    chev.className = 'ff-preset-trigger-chev';
+    chev.className = 'ff-cap-chev';
     chev.textContent = '▾';
-    this.triggerBtn.append(this.triggerIconEl, this.triggerTextEl, chev);
-    hostContainer.appendChild(this.triggerBtn);
+    this.matChipBtn.append(this.matChipDot, this.matChipLabel, chev);
 
+    this.capsuleEl.append(this.triggerBtn, sepA, this.shapeChipBtn, dotSep, this.matChipBtn);
+    hostContainer.appendChild(this.capsuleEl);
+
+    // Popover Shell (2-Step Guided Workbench)
     this.popoverEl = document.createElement('div');
     this.popoverEl.id = 'preset-browser-popover';
     this.popoverEl.className = 'ff-preset-popover';
     this.popoverEl.setAttribute('role', 'dialog');
     this.popoverEl.hidden = true;
 
-    const header = document.createElement('div');
-    header.className = 'ff-pb-head';
-    this.searchInput = document.createElement('input');
-    this.searchInput.id = 'preset-search-input';
-    this.searchInput.type = 'search';
-    this.searchInput.className = 'ff-pb-search';
-    header.appendChild(this.searchInput);
+    const wbHead = document.createElement('div');
+    wbHead.className = 'ff-wb-head';
+    this.wbTabsBar = document.createElement('div');
+    this.wbTabsBar.className = 'ff-wb-tabs ff-wb-tabs-2';
+    this.wbTabBtns = {
+      shape: this.makeTabBtn('shape', 'wbStep1Shape'),
+      material: this.makeTabBtn('material', 'wbStep2Material')
+    };
+    this.wbTabsBar.append(this.wbTabBtns.shape, this.wbTabBtns.material);
 
-    this.tabsEl = document.createElement('div');
-    this.tabsEl.className = 'ff-pb-tabs';
+    this.closeBtn = document.createElement('button');
+    this.closeBtn.type = 'button';
+    this.closeBtn.className = 'ff-btn ff-btn-circle ff-wb-close';
+    this.closeBtn.innerHTML = '×';
+    this.closeBtn.setAttribute('aria-label', 'Close');
+    wbHead.append(this.wbTabsBar, this.closeBtn);
 
-    this.gridEl = document.createElement('div');
-    this.gridEl.className = 'ff-pb-grid';
+    // Step 1 Pane: Shape Families (3D preview) -> Default + Presets in selected Shape Family -> Dimensions disclosure
+    this.shapePane = document.createElement('div');
+    this.shapePane.className = 'ff-wb-pane ff-wb-scroll';
 
-    const footer = document.createElement('div');
-    footer.className = 'ff-pb-foot';
-    this.importBtn = document.createElement('button');
-    this.importBtn.type = 'button';
-    this.importBtn.id = 'pb-import-mesh-btn';
-    this.importBtn.className = 'ff-btn ff-btn-sm';
-    footer.appendChild(this.importBtn);
+    const shapeHdrRow = document.createElement('div');
+    shapeHdrRow.className = 'ff-wb-section-row';
+    this.shapeGroupLbl = document.createElement('div');
+    this.shapeGroupLbl.className = 'ff-wb-section-lbl';
+    this.shapeImportBtn = document.createElement('button');
+    this.shapeImportBtn.type = 'button';
+    this.shapeImportBtn.id = 'pb-import-mesh-btn';
+    this.shapeImportBtn.className = 'ff-btn ff-btn-sm';
+    shapeHdrRow.append(this.shapeGroupLbl, this.shapeImportBtn);
 
-    this.popoverEl.append(header, this.tabsEl, this.gridEl, footer);
+    this.shapeGridEl = document.createElement('div');
+    this.shapeGridEl.className = 'ff-wb-shape-strip';
+
+    this.presetGroupLbl = document.createElement('div');
+    this.presetGroupLbl.className = 'ff-wb-section-lbl';
+    this.presetGridEl = document.createElement('div');
+    this.presetGridEl.className = 'ff-pb-grid ff-pb-grid-compact';
+
+    this.dimDetails = document.createElement('details');
+    this.dimDetails.className = 'ff-wb-disclosure';
+    this.dimSummaryEl = document.createElement('summary');
+    this.dimMountEl = document.createElement('div');
+    this.dimMountEl.className = 'ff-wb-mount';
+    this.dimDetails.append(this.dimSummaryEl, this.dimMountEl);
+
+    this.shapePane.append(
+      shapeHdrRow,
+      this.shapeGridEl,
+      this.presetGroupLbl,
+      this.presetGridEl,
+      this.dimDetails
+    );
+
+    // Step 2 Pane: Material 3D CG Selection + Physics disclosure
+    this.materialPane = document.createElement('div');
+    this.materialPane.className = 'ff-wb-pane ff-wb-scroll';
+
+    this.matHeadRow = document.createElement('div');
+    this.matHeadRow.className = 'ff-wb-mat-headrow';
+    this.matBackBtn = document.createElement('button');
+    this.matBackBtn.type = 'button';
+    this.matBackBtn.className = 'ff-btn ff-btn-sm ff-wb-back-btn';
+    this.matBackBtn.addEventListener('click', () => this.openTab('shape'));
+    this.matFilterBar = document.createElement('div');
+    this.matFilterBar.className = 'ff-pb-tabs ff-wb-mat-filters';
+    this.matHeadRow.append(this.matBackBtn, this.matFilterBar);
+
+    this.matGridEl = document.createElement('div');
+    this.matGridEl.className = 'ff-mat-grid-3d';
+
+    this.matDetails = document.createElement('details');
+    this.matDetails.className = 'ff-wb-disclosure';
+    this.matSummaryEl = document.createElement('summary');
+    this.matPhysicsMountEl = document.createElement('div');
+    this.matPhysicsMountEl.className = 'ff-wb-mount';
+    this.matDetails.append(this.matSummaryEl, this.matPhysicsMountEl);
+
+    this.materialPane.append(this.matHeadRow, this.matGridEl, this.matDetails);
+
+    this.popoverEl.append(wbHead, this.shapePane, this.materialPane);
     popoverRoot.appendChild(this.popoverEl);
 
     this.bindEvents();
+    this.setLanguage('en');
+  }
+
+  private makeTabBtn(tab: WorkbenchTab, key: Parameters<typeof t>[0]): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ff-wb-tab';
+    btn.dataset.wbTab = tab;
+    btn.textContent = t(key, this.lang);
+    btn.addEventListener('click', () => this.openTab(tab));
+    return btn;
   }
 
   private bindEvents(): void {
     this.triggerBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      this.setOpen(!this.isOpen);
+      if (this.isOpen && this.activeTab === 'shape') this.setOpen(false);
+      else this.openTab('shape');
     });
 
-    this.searchInput.addEventListener('input', () => {
-      this.renderGrid();
+    this.shapeChipBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (this.isOpen && this.activeTab === 'shape') this.setOpen(false);
+      else this.openTab('shape');
     });
 
-    this.importBtn.addEventListener('click', () => {
+    this.matChipBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (this.isOpen && this.activeTab === 'material') this.setOpen(false);
+      else this.openTab('material');
+    });
+
+    this.closeBtn.addEventListener('click', () => this.setOpen(false));
+    this.shapeImportBtn.addEventListener('click', () => {
       this.setOpen(false);
       this.callbacks.onImportMesh();
     });
 
+    const onScrubStart = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (target instanceof HTMLInputElement && target.type === 'range') {
+        this.popoverEl.classList.add('is-scrubbing');
+      }
+    };
+    const onScrubEnd = () => {
+      this.popoverEl.classList.remove('is-scrubbing');
+    };
+    this.popoverEl.addEventListener('pointerdown', onScrubStart);
+    window.addEventListener('pointerup', onScrubEnd);
+    window.addEventListener('pointercancel', onScrubEnd);
+
     document.addEventListener('pointerdown', (ev) => {
       if (!this.isOpen) return;
-      const target = ev.target as Node | null;
-      if (target && (this.popoverEl.contains(target) || this.triggerBtn.contains(target))) return;
-      this.setOpen(false);
+      const target = ev.target as Node;
+      if (!this.popoverEl.contains(target) && !this.capsuleEl.contains(target)) {
+        this.setOpen(false);
+      }
     });
 
     window.addEventListener('keydown', (ev) => {
-      if (this.isOpen && ev.key === 'Escape') {
+      if (ev.key === 'Escape' && this.isOpen) {
         this.setOpen(false);
-        this.triggerBtn.focus();
       }
     });
+  }
+
+  openTab(tab: WorkbenchTab): void {
+    this.activeTab = tab;
+    this.setOpen(true);
   }
 
   setOpen(open: boolean): void {
     this.isOpen = open;
     this.popoverEl.hidden = !open;
+    this.popoverEl.classList.toggle('is-workbench', open);
     this.triggerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    this.triggerBtn.classList.toggle('open', open);
+    this.capsuleEl.classList.toggle('open', open);
+    (Object.keys(this.wbTabBtns) as WorkbenchTab[]).forEach((k) => {
+      this.wbTabBtns[k].classList.toggle('active', open && k === this.activeTab);
+    });
+
+    this.shapePane.hidden = this.activeTab !== 'shape';
+    this.materialPane.hidden = this.activeTab !== 'material';
+
     if (open) {
-      this.renderTabs();
-      this.renderGrid();
-      window.setTimeout(() => this.searchInput.focus(), 10);
+      if (this.activeTab === 'shape') {
+        this.renderShapeGrid();
+        this.renderPresetFamilyGrid();
+      } else {
+        this.renderMaterialFilters();
+        this.renderMaterialGrid();
+      }
+      this.previewRenderer.start();
+    } else {
+      this.previewRenderer.stop();
+    }
+  }
+
+  setShapeOptions(shapes: ShapeOptionItem[]): void {
+    this.shapeOptions = shapes;
+    this.updateCapsuleMeta();
+    if (this.isOpen && this.activeTab === 'shape') {
+      this.renderShapeGrid();
+      this.renderPresetFamilyGrid();
+    }
+  }
+
+  setMaterialOptions(materials: MaterialOptionItem[]): void {
+    this.materialOptions = materials;
+    this.updateCapsuleMeta();
+    if (this.isOpen && this.activeTab === 'material') {
+      this.renderMaterialFilters();
+      this.renderMaterialGrid();
+    }
+  }
+
+  setCurrentSpecMeta(bodyType: number, materialId: number): void {
+    this.activeBodyType = bodyType;
+    if (this.shapeOptions.some((s) => s.value === bodyType)) {
+      this.selectedShapeFamily = bodyType;
+    } else if (bodyType === 0) {
+      this.selectedShapeFamily = 3; // Grand Piano belongs to Plate/Soundboard family
+    } else if (bodyType === 10) {
+      this.selectedShapeFamily = 1;
+    }
+    this.activeMaterialId = materialId;
+    if (materialId === 12) {
+      this.matDetails.open = true;
+    }
+    this.updateCapsuleMeta();
+    if (this.isOpen) {
+      if (this.activeTab === 'shape') {
+        this.renderShapeGrid();
+        this.renderPresetFamilyGrid();
+      } else {
+        this.renderMaterialGrid();
+      }
     }
   }
 
   setLanguage(lang: Lang): void {
     this.lang = lang;
-    this.searchInput.placeholder = t('pbSearchPlaceholder', lang);
-    this.importBtn.textContent = t('pbImportMeshBtn', lang);
-    this.updateTriggerLabel();
+    this.wbTabBtns.shape.textContent = t('wbStep1Shape', lang);
+    this.wbTabBtns.material.textContent = t('wbStep2Material', lang);
+    this.shapeGroupLbl.textContent = t('wbShapeGroupTitle', lang);
+    this.presetGroupLbl.textContent = t('wbPresetGroupTitle', lang);
+    this.shapeImportBtn.textContent = t('pbImportMeshBtn', lang);
+    this.dimSummaryEl.textContent = t('wbTuneDims', lang);
+    this.matSummaryEl.textContent = t('wbTunePhysics', lang);
+    this.matBackBtn.textContent = t('wbBackShape', lang);
+    this.updateCapsuleMeta();
     if (this.isOpen) {
-      this.renderTabs();
-      this.renderGrid();
+      if (this.activeTab === 'shape') {
+        this.renderShapeGrid();
+        this.renderPresetFamilyGrid();
+      } else {
+        this.renderMaterialFilters();
+        this.renderMaterialGrid();
+      }
     }
   }
 
-  setCatalog(items: PresetCatalogItem[], activeKey: string, category: InstrumentCategory): void {
+  setCatalog(items: PresetCatalogItem[], activeKey: string): void {
     this.items = items;
     this.activeKey = activeKey;
-    this.activeCat = category;
-    this.updateTriggerLabel();
-    if (this.isOpen) {
-      this.renderTabs();
-      this.renderGrid();
+    const found = items.find((i) => i.key === activeKey);
+    if (found) {
+      this.selectedShapeFamily = found.shapeFamily;
+    }
+    this.updateCapsuleMeta();
+    if (this.isOpen && this.activeTab === 'shape') {
+      this.renderShapeGrid();
+      this.renderPresetFamilyGrid();
     }
   }
 
   setActiveKey(activeKey: string): void {
     this.activeKey = activeKey;
-    this.updateTriggerLabel();
-    if (this.isOpen) {
-      this.renderGrid();
+    const found = this.items.find((i) => i.key === activeKey);
+    if (found) {
+      this.selectedShapeFamily = found.shapeFamily;
+    }
+    this.updateCapsuleMeta();
+    if (this.isOpen && this.activeTab === 'shape') {
+      this.renderShapeGrid();
+      this.renderPresetFamilyGrid();
     }
   }
 
-  setCategory(category: InstrumentCategory): void {
-    this.activeCat = category;
-    if (this.isOpen) {
-      this.renderTabs();
-      this.renderGrid();
-    }
-  }
-
-  private updateTriggerLabel(): void {
+  private updateCapsuleMeta(): void {
     const active = this.items.find((i) => i.key === this.activeKey);
-    if (!active) {
-      this.triggerIconEl.innerHTML = getSilhouetteSvg('', '');
-      this.triggerTextEl.textContent = t('selectInstrument', this.lang);
-      return;
+    const previewMeta: PreviewTargetMeta = active
+      ? {
+          kind: 'preset',
+          key: active.key,
+          slug: active.slug,
+          name: active.name,
+          bodyType: this.activeBodyType,
+          materialId: this.activeMaterialId
+        }
+      : {
+          kind: 'preset',
+          key: '__custom__',
+          slug: '',
+          name: '',
+          bodyType: this.activeBodyType,
+          materialId: this.activeMaterialId
+        };
+    this.triggerTextEl.textContent = active
+      ? getLocalizedPresetName(active.slug, active.name, this.lang)
+      : t('wbDefaultShapeTitle', this.lang);
+    this.previewRenderer.renderSnapshot(previewMeta, this.capThumbCanvas);
+
+    const mat = this.materialOptions.find((m) => m.value === this.activeMaterialId);
+    if (mat) {
+      this.matChipDot.style.background = mat.swatch;
+      this.matChipLabel.textContent = getShortLabel(this.lang === 'ja' ? mat.labelJa : mat.labelEn);
     }
-    this.triggerIconEl.innerHTML = getSilhouetteSvg(active.slug, active.name);
-    const jaSub = this.lang === 'ja' ? getJaSubtitle(active.slug) : '';
-    this.triggerTextEl.textContent = jaSub || active.name;
+    const shp = this.shapeOptions.find((s) => s.value === this.selectedShapeFamily);
+    this.shapeChipLabel.textContent = shp
+      ? getShortLabel(this.lang === 'ja' ? shp.labelJa : shp.labelEn)
+      : t('lblShapeShort', this.lang);
   }
 
-  private renderTabs(): void {
-    this.tabsEl.innerHTML = '';
-    for (const c of this.categories) {
+  private renderShapeGrid(): void {
+    this.shapeGridEl.innerHTML = '';
+    for (const shp of this.shapeOptions) {
+      const active = shp.value === this.selectedShapeFamily;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `ff-pb-tab${c.id === this.activeCat ? ' active' : ''}`;
-      btn.textContent = t(c.i18nKey, this.lang);
+      btn.className = `ff-wb-shape-tile${active ? ' active' : ''}`;
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'ff-wb-shape-canvas';
+      canvas.width = 160;
+      canvas.height = 112;
+      const meta: PreviewTargetMeta = {
+        kind: 'shape',
+        key: `shape:${shp.value}`,
+        slug: '',
+        name: shp.labelEn,
+        bodyType: shp.value
+      };
+      this.previewRenderer.renderSnapshot(meta, canvas);
+
+      const lbl = document.createElement('span');
+      lbl.className = 'ff-wb-shape-lbl';
+      lbl.textContent = getShortLabel(this.lang === 'ja' ? shp.labelJa : shp.labelEn);
+
+      btn.append(canvas, lbl);
+      btn.addEventListener('pointerenter', () => this.previewRenderer.setHoveredTarget(canvas, meta));
+      btn.addEventListener('pointerleave', () => this.previewRenderer.setHoveredTarget(null, null));
       btn.addEventListener('click', () => {
-        this.activeCat = c.id;
-        this.callbacks.onCategoryChange(c.id);
-        this.renderTabs();
-        this.renderGrid();
+        this.selectedShapeFamily = shp.value;
+        this.renderShapeGrid();
+        this.renderPresetFamilyGrid();
       });
-      this.tabsEl.appendChild(btn);
+      this.shapeGridEl.appendChild(btn);
     }
   }
 
-  private renderGrid(): void {
-    this.gridEl.innerHTML = '';
-    const q = this.searchInput.value.trim().toLowerCase();
+  private renderPresetFamilyGrid(): void {
+    this.presetGridEl.innerHTML = '';
+    this.previewRenderer.setActiveTarget(null, null);
+    this.previewRenderer.setHoveredTarget(null, null);
 
-    const filtered = this.items.filter((e) => {
-      if (this.activeCat === 'exotic' && !e.isExotic) return false;
-      if (this.activeCat !== 'all' && this.activeCat !== 'exotic' && e.category !== this.activeCat) return false;
-      if (!q) return true;
-      const ja = getJaSubtitle(e.slug).toLowerCase();
-      return e.name.toLowerCase().includes(q) || e.slug.toLowerCase().includes(q) || ja.includes(q);
+    // First card: Default Base Parametric Shape -> applies clean base geometry & opens Material step
+    const isDefaultSelected = !this.activeKey && this.activeBodyType === this.selectedShapeFamily;
+    const defCard = document.createElement('button');
+    defCard.type = 'button';
+    defCard.className = `ff-pb-card ff-pb-card-default${isDefaultSelected ? ' active' : ''}`;
+    const defCanvas = document.createElement('canvas');
+    defCanvas.className = 'ff-pb-preview-canvas';
+    defCanvas.width = 160;
+    defCanvas.height = 112;
+    const defMeta: PreviewTargetMeta = {
+      kind: 'shape',
+      key: `default-shape:${this.selectedShapeFamily}`,
+      slug: '',
+      name: t('wbDefaultShapeTitle', this.lang),
+      bodyType: this.selectedShapeFamily
+    };
+    this.previewRenderer.renderSnapshot(defMeta, defCanvas);
+    if (isDefaultSelected) this.previewRenderer.setActiveTarget(defCanvas, defMeta);
+    const defTitle = document.createElement('span');
+    defTitle.className = 'ff-pb-card-title';
+    defTitle.textContent = t('wbDefaultShapeTitle', this.lang);
+    const defSub = document.createElement('span');
+    defSub.className = 'ff-pb-card-sub';
+    defSub.textContent = t('wbDefaultShapeSub', this.lang);
+    defCard.append(defCanvas, defTitle, defSub);
+    defCard.addEventListener('pointerenter', () => this.previewRenderer.setHoveredTarget(defCanvas, defMeta));
+    defCard.addEventListener('pointerleave', () => this.previewRenderer.setHoveredTarget(null, null));
+    defCard.addEventListener('click', () => {
+      this.callbacks.onSelectShape(this.selectedShapeFamily);
+      this.openTab('material');
     });
+    this.presetGridEl.appendChild(defCard);
 
-    if (filtered.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'ff-pb-empty';
-      empty.textContent = t('pbNoMatch', this.lang);
-      this.gridEl.appendChild(empty);
-      return;
-    }
-
-    for (const item of filtered) {
+    const familyPresets = this.items.filter((e) => e.shapeFamily === this.selectedShapeFamily);
+    for (const item of familyPresets) {
+      const isActive = item.key === this.activeKey;
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = `ff-pb-card${item.key === this.activeKey ? ' active' : ''}${item.locked ? ' locked' : ''}`;
+      card.className = `ff-pb-card${isActive ? ' active' : ''}${item.locked ? ' locked' : ''}`;
 
-      const ico = document.createElement('span');
-      ico.className = 'ff-pb-card-ico';
-      ico.innerHTML = getSilhouetteSvg(item.slug, item.name);
-
-      const meta = document.createElement('span');
-      meta.className = 'ff-pb-card-meta';
+      const thumbCanvas = document.createElement('canvas');
+      thumbCanvas.className = 'ff-pb-preview-canvas';
+      thumbCanvas.width = 160;
+      thumbCanvas.height = 112;
+      const meta: PreviewTargetMeta = {
+        kind: 'preset',
+        key: item.key,
+        slug: item.slug,
+        name: item.name
+      };
+      this.previewRenderer.renderSnapshot(meta, thumbCanvas);
+      if (isActive) {
+        this.previewRenderer.setActiveTarget(thumbCanvas, meta);
+      }
 
       const title = document.createElement('span');
       title.className = 'ff-pb-card-title';
-      const ja = this.lang === 'ja' ? getJaSubtitle(item.slug) : '';
-      title.textContent = ja || item.name;
+      title.textContent = getLocalizedPresetName(item.slug, item.name, this.lang);
 
-      const sub = document.createElement('span');
-      sub.className = 'ff-pb-card-sub';
-      const dot = document.createElement('span');
-      dot.className = 'ff-pb-mat-dot';
-      dot.style.background = getMaterialSwatch(item.slug, item.name);
-      const subText = document.createElement('span');
-      subText.textContent = item.locked
-        ? t('trialLockedOption', this.lang).replace(/[()（）]/g, '')
-        : ja
-          ? item.name
-          : t(
-              item.category === 'everyday'
-                ? 'catEveryday'
-                : item.category === 'winds'
-                  ? 'catWinds'
-                  : item.category === 'percussion'
-                    ? 'catPercussion'
-                    : 'catStrings',
-              this.lang
-            );
-      sub.append(dot, subText);
+      card.append(thumbCanvas, title);
+      if (item.locked) {
+        const lockTag = document.createElement('span');
+        lockTag.className = 'ff-pb-lock-tag';
+        lockTag.textContent = t('trialBadge', this.lang);
+        card.appendChild(lockTag);
+      }
 
-      meta.append(title, sub);
-      card.append(ico, meta);
+      card.addEventListener('pointerenter', () => this.previewRenderer.setHoveredTarget(thumbCanvas, meta));
+      card.addEventListener('pointerleave', () => this.previewRenderer.setHoveredTarget(null, null));
       card.addEventListener('click', () => {
-        this.setOpen(false);
         this.callbacks.onSelect(item.key);
+        this.openTab('material');
       });
-      this.gridEl.appendChild(card);
+      this.presetGridEl.appendChild(card);
     }
+  }
+
+  private renderMaterialFilters(): void {
+    this.matFilterBar.innerHTML = '';
+    for (const f of this.matFilters) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `ff-pb-tab${f.id === this.activeMatFilter ? ' active' : ''}`;
+      btn.textContent = t(f.key, this.lang);
+      btn.addEventListener('click', () => {
+        this.activeMatFilter = f.id;
+        this.renderMaterialFilters();
+        this.renderMaterialGrid();
+      });
+      this.matFilterBar.appendChild(btn);
+    }
+  }
+
+  private renderMaterialGrid(): void {
+    this.matGridEl.innerHTML = '';
+    this.previewRenderer.setActiveTarget(null, null);
+    this.previewRenderer.setHoveredTarget(null, null);
+
+    const list =
+      this.activeMatFilter === 'all'
+        ? this.materialOptions
+        : this.materialOptions.filter((m) => m.group === this.activeMatFilter);
+
+    for (const m of list) {
+      const isActive = m.value === this.activeMaterialId;
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `ff-mat-card${isActive ? ' active' : ''}`;
+
+      const canvasWrap = document.createElement('div');
+      canvasWrap.className = 'ff-mat-canvas-wrap';
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'ff-mat-preview-canvas';
+      canvas.width = 160;
+      canvas.height = 112;
+      const meta: PreviewTargetMeta = {
+        kind: 'material',
+        key: `mat:${m.value}`,
+        slug: '',
+        name: m.labelEn,
+        materialId: m.value
+      };
+      this.previewRenderer.renderSnapshot(meta, canvas);
+
+      const hoverDesc = document.createElement('span');
+      hoverDesc.className = 'ff-mat-hover-desc';
+      hoverDesc.textContent = this.lang === 'ja' ? m.descJa : m.descEn;
+      canvasWrap.append(canvas, hoverDesc);
+
+      const nameRow = document.createElement('span');
+      nameRow.className = 'ff-mat-card-title';
+      const dot = document.createElement('span');
+      dot.className = 'ff-wb-mat-dot';
+      dot.style.background = m.swatch;
+      const lbl = document.createElement('span');
+      lbl.className = 'ff-wb-mat-name';
+      lbl.textContent = getShortLabel(this.lang === 'ja' ? m.labelJa : m.labelEn);
+      nameRow.append(dot, lbl);
+
+      const subRow = document.createElement('span');
+      subRow.className = 'ff-mat-card-sub';
+      subRow.textContent = `c ${Math.round(m.speedMs)} m/s`;
+
+      card.append(canvasWrap, nameRow, subRow);
+
+      card.addEventListener('pointerenter', () => this.previewRenderer.setHoveredTarget(canvas, meta));
+      card.addEventListener('pointerleave', () => this.previewRenderer.setHoveredTarget(null, null));
+      card.addEventListener('focus', () => this.previewRenderer.setHoveredTarget(canvas, meta));
+      card.addEventListener('blur', () => this.previewRenderer.setHoveredTarget(null, null));
+      card.addEventListener('click', () => {
+        this.activeMaterialId = m.value;
+        if (m.value === 12) this.matDetails.open = true;
+        this.callbacks.onSelectMaterial(m.value);
+        this.renderMaterialGrid();
+      });
+      this.matGridEl.appendChild(card);
+    }
+  }
+
+  dispose(): void {
+    this.previewRenderer.dispose();
   }
 }

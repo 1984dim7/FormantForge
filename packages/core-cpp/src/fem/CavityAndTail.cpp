@@ -59,8 +59,8 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
                                ModalSnapshot& snapshot) {
     if (!spec.cavity.enabled || mesh.vertices.empty()) return;
 
-    constexpr double cAir = 343.0;   // m/s at 20C
-    constexpr double rhoAir = 1.204; // kg/m^3 at 20C
+    constexpr double cAir = kSpeedOfSoundMps;
+    constexpr double rhoAir = kAirDensityKgM3;
     double r = std::max(spec.cavity.soundholeRadiusM, 0.008);
     double Ah = kPi * r * r;
     double V = std::max(spec.cavity.cavityVolumeM3, 5e-4);
@@ -74,12 +74,53 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
         spec.bodyType == BodyGeneratorType::HollowBox ||
         (spec.bodyType == BodyGeneratorType::OutlineShell && spec.cavity.enabled);
 
-    // Locate first uncoupled structural FEM mode to solve Christensen-Vistisen 3-body Top-Back-Cavity coupling
+    // Structural shell bounding box (excludes decorative necks/headstocks/lids)
+    BoundingBox shellBox;
+    if (!mesh.shellTriangles.empty()) {
+        for (const auto& tri : mesh.shellTriangles) {
+            for (int k = 0; k < 3; ++k) {
+                const int vid = tri.v[k];
+                if (vid >= 0 && vid < static_cast<int>(nv)) {
+                    shellBox.expand(mesh.vertices[static_cast<size_t>(vid)]);
+                }
+            }
+        }
+    } else {
+        shellBox = mesh.bbox;
+    }
+
+    // Select the structural FEM mode (within the first 6 modes) with largest net piston volume
+    // displacement integral_shell(phi_m * dA), rather than blindly altering mode 0.
     int topModeIdx = -1;
-    for (size_t i = 0; i < snapshot.modes.size(); ++i) {
-        if (!snapshot.modes[i].isCavityMode && !snapshot.modes[i].isStatisticalTail) {
+    double bestPistonVol = -1.0;
+    int structuralSeen = 0;
+    for (size_t i = 0; i < snapshot.modes.size() && structuralSeen < 6; ++i) {
+        const auto& md = snapshot.modes[i];
+        if (md.isCavityMode || md.isStatisticalTail) continue;
+        structuralSeen++;
+        if (mesh.shellTriangles.empty()) {
             topModeIdx = static_cast<int>(i);
             break;
+        }
+        double volDisp = 0.0;
+        for (const auto& tri : mesh.shellTriangles) {
+            double triArea = 0.0;
+            const int v0 = tri.v[0], v1 = tri.v[1], v2 = tri.v[2];
+            if (v0 >= 0 && v1 >= 0 && v2 >= 0 &&
+                v0 < static_cast<int>(nv) && v1 < static_cast<int>(nv) && v2 < static_cast<int>(nv)) {
+                const Vec3 e1 = mesh.vertices[static_cast<size_t>(v1)] - mesh.vertices[static_cast<size_t>(v0)];
+                const Vec3 e2 = mesh.vertices[static_cast<size_t>(v2)] - mesh.vertices[static_cast<size_t>(v0)];
+                triArea = 0.5 * e1.cross(e2).norm();
+                const double avgW = (static_cast<double>(md.vertexNormalDisp[static_cast<size_t>(v0)]) +
+                                     static_cast<double>(md.vertexNormalDisp[static_cast<size_t>(v1)]) +
+                                     static_cast<double>(md.vertexNormalDisp[static_cast<size_t>(v2)])) / 3.0;
+                volDisp += avgW * triArea;
+            }
+        }
+        const double absVol = std::abs(volDisp);
+        if (absVol > bestPistonVol) {
+            bestPistonVol = absVol;
+            topModeIdx = static_cast<int>(i);
         }
     }
 
@@ -93,7 +134,7 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
         // Back plate (typically stiffer hardwood) sits ~1.30x above uncoupled spruce top fundamental
         const double omegaB = kTwoPi * (fTopUncoupled * 1.30);
 
-        const Vec3 sz = mesh.bbox.size();
+        const Vec3 sz = shellBox.size();
         const double plateArea = std::max(0.02, sz.x * sz.z * 0.72);
         const double At = 0.55 * plateArea;
         const double Ab = 0.50 * plateArea;
@@ -191,8 +232,16 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
         cav.frequencyHz = fH;
         cav.omega = kTwoPi * fH;
         cav.dampingRate = std::clamp(0.022 * cav.omega, 2.5, 48.0);
-        cav.leftGain = 0.58f;
-        cav.rightGain = 0.58f;
+        float cavGain = 0.58f;
+        if (topModeIdx >= 0 && topModeIdx < static_cast<int>(snapshot.modes.size())) {
+            const auto& refM = snapshot.modes[static_cast<size_t>(topModeIdx)];
+            const float refRad = 0.5f * (std::abs(refM.leftGain) + std::abs(refM.rightGain));
+            if (refRad > 1e-4f) {
+                cavGain = std::min(0.58f, refRad * 1.6f);
+            }
+        }
+        cav.leftGain = cavGain;
+        cav.rightGain = cavGain;
         cav.isCavityMode = true;
         cav.isStatisticalTail = false;
         cav.vertexNormalDisp.assign(nv, 0.0f);
@@ -215,8 +264,8 @@ void appendHelmholtzCavityMode(const MeshData& mesh,
     snapshot.hasCavityMode = true;
     snapshot.helmholtzFreqHz = fH;
 
-    // Internal air column / box standing-wave cavity modes (FF-04)
-    const Vec3 boxSize = mesh.bbox.size();
+    // Internal air column / box standing-wave cavity modes (FF-04) using shellBox (excludes neck)
+    const Vec3 boxSize = shellBox.size();
     auto addStandingMode = [&](double dimM, bool alongU, float gain) {
         if (dimM < 0.06) return;
         double fAir = cAir / (2.0 * dimM);

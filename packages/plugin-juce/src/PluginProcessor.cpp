@@ -1,5 +1,6 @@
 #include "PluginProcessor.hpp"
 #include "PluginEditor.hpp"
+#include "LicenseManager.hpp"
 #include "formant/schema/JsonSpecIo.hpp"
 
 #include <algorithm>
@@ -50,13 +51,18 @@ FormantForgeProcessor::FormantForgeProcessor()
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts_(*this, nullptr, "PARAMETERS", createParameterLayout()) {
     midiExpr_.reset();
+    isLicensed_.store(ff::plugin::LicenseManager::getStatus().licensed, std::memory_order_release);
     const auto& descs = ff::getParamDescriptors();
+    static_assert(static_cast<size_t>(ff::ParamId::Count) <= 64, "dirtyParamMask_ is 64-bit");
     for (size_t i = 0; i < descs.size(); ++i) {
         rawParamPtrs_[i] = apvts_.getRawParameterValue(descs[i].key);
+        paramKeyToId_[juce::String(descs[i].key)] = static_cast<int>(i);
+        apvts_.addParameterListener(descs[i].key, this);
     }
 
-    auto preset0 = ff::getFactoryPresetByIndex(0);
+    auto preset0 = ff::getFactoryPresetByIndex(1); // Boot with Bronze Cathedral Bell (strings OFF by default)
     activeSpec_ = preset0.spec;
+    latestRequestedSpec_ = preset0.spec;
     pendingSpec_ = preset0.spec;
     femDirty_ = true;
 
@@ -64,6 +70,9 @@ FormantForgeProcessor::FormantForgeProcessor()
 }
 
 FormantForgeProcessor::~FormantForgeProcessor() {
+    for (const auto& d : ff::getParamDescriptors()) {
+        apvts_.removeParameterListener(d.key, this);
+    }
     {
         std::lock_guard<std::mutex> lock(femMutex_);
         femQuit_ = true;
@@ -72,6 +81,19 @@ FormantForgeProcessor::~FormantForgeProcessor() {
     if (femThread_.joinable()) {
         femThread_.join();
     }
+}
+
+void FormantForgeProcessor::parameterChanged(const juce::String& parameterID, float) {
+    if (uiParamWriteDepth_.load(std::memory_order_acquire) == 0) {
+        const auto it = paramKeyToId_.find(parameterID);
+        if (it != paramKeyToId_.end() && it->second >= 0 && it->second < 64) {
+            dirtyParamMask_.fetch_or(1ULL << static_cast<unsigned>(it->second), std::memory_order_release);
+        }
+    }
+}
+
+void FormantForgeProcessor::refreshLicenseStatus(bool licensed) noexcept {
+    isLicensed_.store(licensed || !ff::plugin::LicenseManager::isRequired(), std::memory_order_release);
 }
 
 bool FormantForgeProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -123,10 +145,10 @@ void FormantForgeProcessor::handleMidiController(const juce::MidiMessage& msg) n
     const int val = msg.getControllerValue();
     switch (cc) {
         case 64:
-            audioEngine_.setSustainPedal(val >= 64);
+            audioEngine_.audioSetSustainPedal(val >= 64);
             break;
         case 74: // MPE Slide / timbre -> excitation position
-            audioEngine_.setChannelSlide(midiExpr_.engineChannel(ch), static_cast<float>(val) / 127.0f);
+            audioEngine_.audioSetChannelSlide(midiExpr_.engineChannel(ch), static_cast<float>(val) / 127.0f);
             break;
         case 101: midiExpr_.rpnMsb[ci] = static_cast<uint8_t>(val); break;
         case 100: midiExpr_.rpnLsb[ci] = static_cast<uint8_t>(val); break;
@@ -155,6 +177,8 @@ void FormantForgeProcessor::handleMidiController(const juce::MidiMessage& msg) n
 
 void FormantForgeProcessor::prepareToPlay(double sampleRate, int) {
     midiExpr_.reset();
+    hostSampleRate_ = std::max(sampleRate, 8000.0);
+    demoSampleCounter_ = 0;
     audioEngine_.prepare(sampleRate);
 }
 
@@ -177,19 +201,19 @@ void FormantForgeProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         const int midiCh = juce::jlimit(1, 16, msg.getChannel());
         const int engCh = midiExpr_.engineChannel(midiCh);
         if (msg.isNoteOn()) {
-            audioEngine_.noteOn(msg.getNoteNumber(), msg.getFloatVelocity(), -1, engCh);
+            audioEngine_.audioNoteOn(msg.getNoteNumber(), msg.getFloatVelocity(), -1, engCh);
         } else if (msg.isNoteOff()) {
-            audioEngine_.noteOff(msg.getNoteNumber(), engCh);
+            audioEngine_.audioNoteOff(msg.getNoteNumber(), engCh);
         } else if (msg.isController()) {
             handleMidiController(msg);
         } else if (msg.isChannelPressure()) {
-            audioEngine_.setChannelPressure(engCh, static_cast<float>(msg.getChannelPressureValue()) / 127.0f);
+            audioEngine_.audioSetChannelPressure(engCh, static_cast<float>(msg.getChannelPressureValue()) / 127.0f);
         } else if (msg.isPitchWheel()) {
             // 14-bit wheel -> semitones: +-48 on MPE member channels, +-2 (or RPN 0) otherwise.
             const float norm = (static_cast<float>(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f;
-            audioEngine_.setChannelPitchBend(engCh, norm * midiExpr_.bendRangeSemis[static_cast<size_t>(midiCh)]);
+            audioEngine_.audioSetChannelPitchBend(engCh, norm * midiExpr_.bendRangeSemis[static_cast<size_t>(midiCh)]);
         } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
-            audioEngine_.allNotesOff();
+            audioEngine_.audioAllNotesOff();
         }
     }
 
@@ -259,6 +283,31 @@ void FormantForgeProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         }
     }
 #endif
+
+    if (ff::plugin::LicenseManager::isRequired() && !isLicensed_.load(std::memory_order_relaxed)) {
+        const uint64_t period = static_cast<uint64_t>(std::max(1.0, hostSampleRate_ * 30.0));
+        const uint64_t muteLen = static_cast<uint64_t>(std::max(1.0, hostSampleRate_ * 1.5));
+        const uint64_t fadeLen = static_cast<uint64_t>(std::max(1.0, hostSampleRate_ * 0.2));
+        const uint64_t muteStart = period > muteLen ? (period - muteLen) : 0;
+        for (int s = 0; s < numSamples; ++s) {
+            const uint64_t pos = (demoSampleCounter_ + static_cast<uint64_t>(s)) % period;
+            float g = 1.0f;
+            if (pos >= muteStart) {
+                const uint64_t into = pos - muteStart;
+                if (into < fadeLen) {
+                    g = 1.0f - static_cast<float>(into) / static_cast<float>(fadeLen);
+                } else if (into >= muteLen - fadeLen) {
+                    g = 1.0f - static_cast<float>(muteLen - into) / static_cast<float>(fadeLen);
+                } else {
+                    g = 0.0f;
+                }
+            }
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
+                buffer.getWritePointer(ch)[s] *= g;
+            }
+        }
+        demoSampleCounter_ += static_cast<uint64_t>(numSamples);
+    }
 }
 
 void FormantForgeProcessor::femWorkerLoop() {
@@ -267,6 +316,7 @@ void FormantForgeProcessor::femWorkerLoop() {
         bool custom = false;
         bool doSolve = false;
         bool doCapture = false;
+        uint64_t solveReqId = 0;
         int capRoot = 60;
         float capVel = 0.92f;
         std::vector<uint8_t> meshBytes;
@@ -279,6 +329,7 @@ void FormantForgeProcessor::femWorkerLoop() {
             if (femDirty_) {
                 femDirty_ = false;
                 doSolve = true;
+                solveReqId = pendingSolveReqId_;
                 spec = pendingSpec_;
                 custom = hasCustomMesh_;
                 if (custom) {
@@ -297,11 +348,11 @@ void FormantForgeProcessor::femWorkerLoop() {
         if (doSolve) {
             ff::MeshData mesh;
             bool ok = true;
+            std::string solveErr;
             if (custom && !meshBytes.empty()) {
-                std::string err;
                 ok = ff::loadObjOrStlFromMemory(meshBytes.data(), meshBytes.size(),
                                                 meshName.toStdString(), spec.lengthM, 7,
-                                                spec.boundary, mesh, err);
+                                                spec.boundary, mesh, solveErr);
             } else {
                 mesh = ff::buildParametricInstrumentMesh(spec);
             }
@@ -310,26 +361,71 @@ void FormantForgeProcessor::femWorkerLoop() {
                 ff::ModalSnapshot snap = ff::SparseFemSolver::solve(mesh, spec);
                 audioEngine_.loadModalSnapshot(mesh, snap, spec);
 
-                juce::var payload = serializeSolutionVar(mesh, snap, spec);
+                juce::var payload = serializeSolutionVar(mesh, snap, spec, solveReqId);
                 {
                     std::lock_guard<std::mutex> lock(uiStateMutex_);
                     activeSpec_ = spec;
                     solvedMeshPayload_ = std::move(payload);
                 }
                 solvedRevision_.fetch_add(1, std::memory_order_release);
+            } else {
+                auto* errObj = new juce::DynamicObject();
+                errObj->setProperty("reqId", static_cast<double>(solveReqId));
+                errObj->setProperty("error", juce::String(solveErr.empty() ? "Failed to build or load 3D mesh." : solveErr));
+                {
+                    std::lock_guard<std::mutex> lock(uiStateMutex_);
+                    solvedMeshPayload_ = juce::var(errObj);
+                }
+                solvedRevision_.fetch_add(1, std::memory_order_release);
             }
         }
 
         if (doCapture) {
-            const bool captured = audioEngine_.captureSweetSpot(capRoot, capVel);
+            const bool captured = audioEngine_.captureSweetSpot(capRoot, capVel) > 0;
             const auto& sb = audioEngine_.getPublishedSamplerBuffer();
+            const bool valid = captured && sb.valid && sb.numFrames > 0;
+            juce::MemoryBlock wav;
+            if (valid) {
+                const uint32_t frames = static_cast<uint32_t>(sb.numFrames);
+                const uint32_t sampleRate = static_cast<uint32_t>(std::max(8000, static_cast<int>(std::lround(sb.sampleRate))));
+                const uint32_t dataBytes = frames * 2u * 4u;
+
+                juce::MemoryOutputStream out;
+                out.write("RIFF", 4);
+                out.writeInt(static_cast<int>(36u + dataBytes));
+                out.write("WAVE", 4);
+                out.write("fmt ", 4);
+                out.writeInt(16);
+                out.writeShort(3);
+                out.writeShort(2);
+                out.writeInt(static_cast<int>(sampleRate));
+                out.writeInt(static_cast<int>(sampleRate * 8u));
+                out.writeShort(8);
+                out.writeShort(32);
+                out.write("data", 4);
+                out.writeInt(static_cast<int>(dataBytes));
+                for (uint32_t i = 0; i < frames; ++i) {
+                    out.writeFloat(sb.left[i]);
+                    out.writeFloat(sb.right[i]);
+                }
+                wav = out.getMemoryBlock();
+            }
+            {
+                std::lock_guard<std::mutex> lock(samplerExportMutex_);
+                capturedWavCache_ = std::move(wav);
+                capturedValidCache_ = valid;
+                capturedFramesCache_ = valid ? sb.numFrames : 0;
+                capturedSampleRateCache_ = valid ? sb.sampleRate : 48000.0;
+                lastCaptureRootNote_ = capRoot;
+                lastCaptureVelocity_ = capVel;
+            }
             auto* obj = new juce::DynamicObject();
-            obj->setProperty("ok", captured && sb.valid);
-            obj->setProperty("frames", sb.valid ? sb.numFrames : 0);
-            obj->setProperty("sampleRate", static_cast<double>(sb.sampleRate));
-            obj->setProperty("rootNote", sb.valid ? sb.rootNote : capRoot);
+            obj->setProperty("ok", valid);
+            obj->setProperty("frames", valid ? sb.numFrames : 0);
+            obj->setProperty("sampleRate", static_cast<double>(valid ? sb.sampleRate : 48000.0));
+            obj->setProperty("rootNote", valid ? sb.rootNote : capRoot);
             obj->setProperty("durationSec",
-                             (sb.valid && sb.sampleRate > 0.0f)
+                             (valid && sb.sampleRate > 0.0f)
                                  ? static_cast<double>(sb.numFrames) / static_cast<double>(sb.sampleRate)
                                  : 0.0);
             {
@@ -359,38 +455,28 @@ bool FormantForgeProcessor::copyLatestCaptureResultIfNewer(uint64_t& inOutRevisi
 }
 
 juce::MemoryBlock FormantForgeProcessor::buildCapturedWavBlock() const {
-    const auto& sb = audioEngine_.getPublishedSamplerBuffer();
-    if (!sb.valid || sb.numFrames <= 0) return {};
-
-    const uint32_t frames = static_cast<uint32_t>(sb.numFrames);
-    const uint32_t sampleRate = static_cast<uint32_t>(std::max(8000, static_cast<int>(std::lround(sb.sampleRate))));
-    const uint32_t dataBytes = frames * 2u * 4u;
-
-    juce::MemoryOutputStream out;
-    out.write("RIFF", 4);
-    out.writeInt(static_cast<int>(36u + dataBytes));
-    out.write("WAVE", 4);
-    out.write("fmt ", 4);
-    out.writeInt(16);
-    out.writeShort(3); // IEEE float
-    out.writeShort(2);
-    out.writeInt(static_cast<int>(sampleRate));
-    out.writeInt(static_cast<int>(sampleRate * 8u));
-    out.writeShort(8);
-    out.writeShort(32);
-    out.write("data", 4);
-    out.writeInt(static_cast<int>(dataBytes));
-
-    for (uint32_t i = 0; i < frames; ++i) {
-        out.writeFloat(sb.left[i]);
-        out.writeFloat(sb.right[i]);
-    }
-    return out.getMemoryBlock();
+    std::lock_guard<std::mutex> lock(samplerExportMutex_);
+    return capturedWavCache_;
 }
 
-void FormantForgeProcessor::requestSpecSolve(const ff::InstrumentSpec& spec) {
+void FormantForgeProcessor::getCapturedMeta(bool& outValid, int& outFrames, double& outSampleRate) const {
+    std::lock_guard<std::mutex> lock(samplerExportMutex_);
+    outValid = capturedValidCache_;
+    outFrames = capturedFramesCache_;
+    outSampleRate = capturedSampleRateCache_;
+}
+
+void FormantForgeProcessor::requestSpecSolve(const ff::InstrumentSpec& spec, uint64_t reqId) {
+    {
+        std::lock_guard<std::mutex> lock(uiStateMutex_);
+        latestRequestedSpec_ = spec;
+        savedIsCustomMesh_ = false;
+        savedCustomMeshBytes_.clear();
+        savedCustomMeshName_.clear();
+    }
     std::lock_guard<std::mutex> lock(femMutex_);
     pendingSpec_ = spec;
+    pendingSolveReqId_ = reqId;
     hasCustomMesh_ = false;
     femDirty_ = true;
     femCv_.notify_one();
@@ -398,9 +484,18 @@ void FormantForgeProcessor::requestSpecSolve(const ff::InstrumentSpec& spec) {
 
 void FormantForgeProcessor::requestCustomMeshSolve(std::vector<uint8_t> bytes,
                                                    const juce::String& filename,
-                                                   const ff::InstrumentSpec& spec) {
+                                                   const ff::InstrumentSpec& spec,
+                                                   uint64_t reqId) {
+    {
+        std::lock_guard<std::mutex> lock(uiStateMutex_);
+        latestRequestedSpec_ = spec;
+        savedIsCustomMesh_ = !bytes.empty();
+        savedCustomMeshBytes_ = bytes;
+        savedCustomMeshName_ = filename;
+    }
     std::lock_guard<std::mutex> lock(femMutex_);
     pendingSpec_ = spec;
+    pendingSolveReqId_ = reqId;
     pendingMeshBytes_ = std::move(bytes);
     pendingMeshName_ = filename;
     hasCustomMesh_ = true;
@@ -412,9 +507,98 @@ void FormantForgeProcessor::setParamFromUi(int paramId, float value) {
     const auto& descs = ff::getParamDescriptors();
     if (paramId < 0 || paramId >= static_cast<int>(descs.size())) return;
     if (auto* param = apvts_.getParameter(descs[static_cast<size_t>(paramId)].key)) {
+        struct UiWriteScope {
+            std::atomic<int>& depth;
+            explicit UiWriteScope(std::atomic<int>& d) : depth(d) {
+                depth.fetch_add(1, std::memory_order_acq_rel);
+            }
+            ~UiWriteScope() {
+                depth.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        } guard{uiParamWriteDepth_};
         const float norm = param->convertTo0to1(value);
         param->setValueNotifyingHost(norm);
     }
+}
+
+void FormantForgeProcessor::beginParamGesture(int paramId) {
+    const auto& descs = ff::getParamDescriptors();
+    if (paramId < 0 || paramId >= static_cast<int>(descs.size())) return;
+    if (auto* param = apvts_.getParameter(descs[static_cast<size_t>(paramId)].key)) {
+        param->beginChangeGesture();
+    }
+}
+
+void FormantForgeProcessor::endParamGesture(int paramId) {
+    const auto& descs = ff::getParamDescriptors();
+    if (paramId < 0 || paramId >= static_cast<int>(descs.size())) return;
+    if (auto* param = apvts_.getParameter(descs[static_cast<size_t>(paramId)].key)) {
+        param->endChangeGesture();
+    }
+}
+
+juce::var FormantForgeProcessor::getAllParamsVar() const {
+    auto* obj = new juce::DynamicObject();
+    const auto& descs = ff::getParamDescriptors();
+    for (size_t i = 0; i < descs.size(); ++i) {
+        if (rawParamPtrs_[i] != nullptr) {
+            const float val = rawParamPtrs_[i]->load(std::memory_order_relaxed);
+            if (descs[i].isBoolean) {
+                obj->setProperty(descs[i].key, val >= 0.5f);
+            } else {
+                obj->setProperty(descs[i].key, val);
+            }
+        }
+    }
+    return juce::var(obj);
+}
+
+juce::var FormantForgeProcessor::consumeDirtyParamsVar() {
+    const uint64_t mask = dirtyParamMask_.exchange(0ULL, std::memory_order_acq_rel);
+    if (mask == 0ULL) return {};
+    auto* obj = new juce::DynamicObject();
+    const auto& descs = ff::getParamDescriptors();
+    for (size_t i = 0; i < descs.size() && i < 64; ++i) {
+        if ((mask & (1ULL << static_cast<unsigned>(i))) != 0ULL && rawParamPtrs_[i] != nullptr) {
+            const float val = rawParamPtrs_[i]->load(std::memory_order_relaxed);
+            if (descs[i].isBoolean) {
+                obj->setProperty(descs[i].key, val >= 0.5f);
+            } else {
+                obj->setProperty(descs[i].key, val);
+            }
+        }
+    }
+    return juce::var(obj);
+}
+
+juce::var FormantForgeProcessor::getLatestSpecVar() const {
+    ff::FactoryPreset wrap;
+    {
+        std::lock_guard<std::mutex> lock(uiStateMutex_);
+        wrap.id = currentProgram_;
+        wrap.name = latestRequestedSpec_.presetName;
+        wrap.spec = latestRequestedSpec_;
+    }
+    const juce::var parsed = juce::JSON::parse(juce::String(ff::serializeInstrumentJson(wrap)));
+    return parsed.isObject() ? parsed["spec"] : juce::var();
+}
+
+bool FormantForgeProcessor::copyLatestHostSpecIfNewer(uint64_t& inOutRevision, juce::var& outSpecVar) const {
+    const uint64_t rev = hostSpecRevision_.load(std::memory_order_acquire);
+    if (rev == inOutRevision || rev == 0) return false;
+    outSpecVar = getLatestSpecVar();
+    inOutRevision = rev;
+    return outSpecVar.isObject();
+}
+
+void FormantForgeProcessor::setCompareSlotsJson(const juce::String& json) {
+    std::lock_guard<std::mutex> lock(uiStateMutex_);
+    compareSlotsJson_ = json;
+}
+
+juce::String FormantForgeProcessor::getCompareSlotsJson() const {
+    std::lock_guard<std::mutex> lock(uiStateMutex_);
+    return compareSlotsJson_;
 }
 
 bool FormantForgeProcessor::copyLatestSolvedPayloadIfNewer(uint64_t& inOutRevision, juce::var& outPayload) const {
@@ -428,7 +612,8 @@ bool FormantForgeProcessor::copyLatestSolvedPayloadIfNewer(uint64_t& inOutRevisi
 
 juce::var FormantForgeProcessor::serializeSolutionVar(const ff::MeshData& mesh,
                                                       const ff::ModalSnapshot& snap,
-                                                      const ff::InstrumentSpec& spec) {
+                                                      const ff::InstrumentSpec& spec,
+                                                      uint64_t reqId) {
     const int nv = static_cast<int>(mesh.vertices.size());
     const int nt = static_cast<int>(mesh.surfaceTriangles.size());
 
@@ -517,192 +702,27 @@ juce::var FormantForgeProcessor::serializeSolutionVar(const ff::MeshData& mesh,
     obj->setProperty("materialRoughness", spec.material.roughness);
     obj->setProperty("materialId", static_cast<int>(spec.material.id));
     obj->setProperty("bodyType", static_cast<int>(spec.bodyType));
+    obj->setProperty("boundary", static_cast<int>(spec.boundary));
     obj->setProperty("presetName", juce::String(spec.presetName));
+    obj->setProperty("reqId", static_cast<double>(reqId));
     obj->setProperty("stringMaterial", spec.stringNetwork.stringMaterial);
     obj->setProperty("stringGaugeMm", spec.stringNetwork.stringGaugeMm);
     return juce::var(obj);
 }
 
 ff::InstrumentSpec FormantForgeProcessor::parseSpecVar(const juce::var& v, const ff::InstrumentSpec& fallback) {
-    ff::InstrumentSpec spec = fallback;
-    if (!v.isObject()) return spec;
-    if (v.hasProperty("presetId")) {
-        spec = ff::getFactoryPresetByIndex(static_cast<int>(v["presetId"])).spec;
-    }
-    if (v.hasProperty("bodyType")) spec.bodyType = static_cast<ff::BodyGeneratorType>(std::clamp(static_cast<int>(v["bodyType"]), 0, 10));
-    if (v.hasProperty("boundary")) spec.boundary = static_cast<ff::BoundaryCondition>(std::clamp(static_cast<int>(v["boundary"]), 0, 4));
-    if (v.hasProperty("lengthM")) spec.lengthM = std::clamp(static_cast<double>(v["lengthM"]), 0.06, 2.5);
-    if (v.hasProperty("widthM")) spec.widthM = std::clamp(static_cast<double>(v["widthM"]), 0.014, 1.8);
-    if (v.hasProperty("thicknessM")) spec.thicknessM = std::clamp(static_cast<double>(v["thicknessM"]), 0.0008, 0.09);
-    if (v.hasProperty("archHeightM")) spec.archHeightM = std::clamp(static_cast<double>(v["archHeightM"]), 0.0, 0.12);
-    if (v.hasProperty("undercutDepth")) spec.undercutDepth = std::clamp(static_cast<double>(v["undercutDepth"]), 0.0, 0.72);
-    if (v.hasProperty("waistCurve")) spec.waistCurve = std::clamp(static_cast<double>(v["waistCurve"]), 0.0, 1.0);
-    if (v.hasProperty("edgeTaperRatio")) spec.edgeTaperRatio = std::clamp(static_cast<double>(v["edgeTaperRatio"]), 0.35, 1.2);
-    if (v.hasProperty("micDistanceRatio")) spec.micDistanceRatio = std::clamp(static_cast<double>(v["micDistanceRatio"]), 0.25, 3.0);
-    if (v.hasProperty("micAngleDeg")) spec.micAngleDeg = std::clamp(static_cast<double>(v["micAngleDeg"]), 0.0, 90.0);
-    if (v.hasProperty("micHeightRatio")) spec.micHeightRatio = std::clamp(static_cast<double>(v["micHeightRatio"]), -0.5, 1.5);
-    if (v.hasProperty("ribCount")) spec.ribCount = std::clamp(static_cast<int>(v["ribCount"]), 0, 12);
-    if (v.hasProperty("ribStiffnessScale")) spec.ribStiffnessScale = std::clamp(static_cast<double>(v["ribStiffnessScale"]), 0.1, 4.0);
-    if (v.hasProperty("materialId")) {
-        int mid = static_cast<int>(v["materialId"]);
-        if (mid >= 0 && mid <= 12) spec.material = ff::getMaterialPreset(static_cast<ff::MaterialId>(mid));
-    }
-    if (v.hasProperty("youngsModulusGPa")) spec.material.youngsModulusPa = std::clamp(static_cast<double>(v["youngsModulusGPa"]) * 1e9, 1e8, 1.5e12);
-    if (v.hasProperty("anisotropyRatio")) spec.material.transverseRatio = std::clamp(static_cast<double>(v["anisotropyRatio"]), 0.03, 1.0);
-    if (v.hasProperty("poissonRatio")) spec.material.poissonRatio = std::clamp(static_cast<double>(v["poissonRatio"]), 0.05, 0.47);
-    if (v.hasProperty("densityKgM3")) spec.material.densityKgM3 = std::clamp(static_cast<double>(v["densityKgM3"]), 50.0, 25000.0);
-    if (v.hasProperty("rayleighAlpha")) spec.material.rayleighAlpha = std::clamp(static_cast<double>(v["rayleighAlpha"]), 0.05, 12.0);
-    if (v.hasProperty("cavityEnabled")) spec.cavity.enabled = static_cast<bool>(v["cavityEnabled"]);
-    if (v.hasProperty("stringsEnabled")) spec.stringNetwork.enabled = static_cast<bool>(v["stringsEnabled"]);
-    if (v.hasProperty("stringCount")) spec.stringNetwork.numDisplayStrings = std::clamp(static_cast<int>(v["stringCount"]), 1, 24);
-    if (v.hasProperty("stringMaterial")) spec.stringNetwork.stringMaterial = std::clamp(static_cast<int>(v["stringMaterial"]), 0, 4);
-    if (v.hasProperty("stringGaugeMm")) spec.stringNetwork.stringGaugeMm = std::clamp(static_cast<double>(v["stringGaugeMm"]), 0.20, 2.50);
-    if (v.hasProperty("stringTensionN")) spec.stringNetwork.stringTensionN = std::clamp(static_cast<double>(v["stringTensionN"]), 15.0, 220.0);
-    if (v.hasProperty("bridgeU")) spec.stringNetwork.bridgeU = std::clamp(static_cast<double>(v["bridgeU"]), 0.1, 0.9);
-    if (v.hasProperty("bridgeV")) spec.stringNetwork.bridgeV = std::clamp(static_cast<double>(v["bridgeV"]), 0.1, 0.9);
-
-    if (v.hasProperty("outline") && v["outline"].isArray()) {
-        spec.outlineRadii.clear();
-        for (const auto& el : *v["outline"].getArray()) {
-            spec.outlineRadii.push_back(std::clamp(static_cast<double>(el), 0.25, 1.0));
-        }
-    }
-    if (v.hasProperty("outlineMirror")) spec.outlineMirror = static_cast<bool>(v["outlineMirror"]);
-    if (v.hasProperty("lathe") && v["lathe"].isArray()) {
-        spec.latheRadii.clear();
-        for (const auto& el : *v["lathe"].getArray()) {
-            spec.latheRadii.push_back(std::clamp(static_cast<double>(el), 0.05, 1.0));
-        }
-    }
-    if (v.hasProperty("latheOpenAngleRad")) spec.latheOpenAngleRad = std::clamp(static_cast<double>(v["latheOpenAngleRad"]), 0.0, 3.14);
-    if (v.hasProperty("wallThicknessM")) spec.wallThicknessM = std::clamp(static_cast<double>(v["wallThicknessM"]), 0.0008, 0.09);
-
-    if (v.hasProperty("holes") && v["holes"].isArray()) {
-        spec.holes.clear();
-        const auto* arr = v["holes"].getArray();
-        for (int i = 0; i < arr->size() && i < 4; ++i) {
-            const auto& hv = arr->getReference(i);
-            if (!hv.isObject()) continue;
-            ff::HoleSpec h;
-            h.u = std::clamp(static_cast<double>(hv["u"]), 0.05, 0.95);
-            h.v = std::clamp(static_cast<double>(hv["v"]), 0.05, 0.95);
-            h.radiusM = std::clamp(static_cast<double>(hv["radiusM"]), 0.004, 0.4);
-            spec.holes.push_back(h);
-        }
-    }
-    if (v.hasProperty("ribs") && v["ribs"].isArray()) {
-        spec.ribs.clear();
-        const auto* arr = v["ribs"].getArray();
-        for (int i = 0; i < arr->size() && i < 12; ++i) {
-            const auto& rv = arr->getReference(i);
-            if (!rv.isObject()) continue;
-            ff::RibSpec r;
-            r.uStart = std::clamp(static_cast<double>(rv["uStart"]), 0.02, 0.98);
-            r.vStart = std::clamp(static_cast<double>(rv["vStart"]), 0.02, 0.98);
-            r.uEnd = std::clamp(static_cast<double>(rv["uEnd"]), 0.02, 0.98);
-            r.vEnd = std::clamp(static_cast<double>(rv["vEnd"]), 0.02, 0.98);
-            r.width = rv.hasProperty("width") ? std::clamp(static_cast<double>(rv["width"]), 0.002, 0.06) : 0.014;
-            r.height = rv.hasProperty("height") ? std::clamp(static_cast<double>(rv["height"]), 0.002, 0.06) : spec.ribHeightM;
-            spec.ribs.push_back(r);
-        }
-    }
-    if (v.hasProperty("support") && v["support"].isObject()) {
-        const auto& sv = v["support"];
-        if (sv.hasProperty("mode")) {
-            spec.support.mode = static_cast<ff::SupportMode>(std::clamp(static_cast<int>(sv["mode"]), 0, 2));
-        }
-        if (sv.hasProperty("points") && sv["points"].isArray()) {
-            spec.support.points.clear();
-            const auto* arr = sv["points"].getArray();
-            for (int i = 0; i < arr->size() && i < 6; ++i) {
-                const auto& pv = arr->getReference(i);
-                if (!pv.isObject()) continue;
-                ff::ClampPoint cp;
-                cp.u = std::clamp(static_cast<double>(pv["u"]), 0.02, 0.98);
-                cp.v = std::clamp(static_cast<double>(pv["v"]), 0.02, 0.98);
-                cp.radiusM = pv.hasProperty("radiusM") ? std::clamp(static_cast<double>(pv["radiusM"]), 0.005, 0.15) : 0.025;
-                spec.support.points.push_back(cp);
-            }
-        }
-    }
-    return spec;
+    if (!v.isObject()) return fallback;
+    const std::string jsonStr = juce::JSON::toString(v).toStdString();
+    return ff::parseFlatSpecJson(jsonStr, fallback);
 }
 
 juce::var FormantForgeProcessor::getFactoryPresetsVar() const {
     auto presets = ff::getFactoryPresets();
     juce::Array<juce::var> arr;
+    arr.ensureStorageAllocated(static_cast<int>(presets.size()));
     for (const auto& p : presets) {
-        auto* specObj = new juce::DynamicObject();
-        specObj->setProperty("presetId", p.id);
-        specObj->setProperty("bodyType", static_cast<int>(p.spec.bodyType));
-        specObj->setProperty("boundary", static_cast<int>(p.spec.boundary));
-        specObj->setProperty("lengthM", p.spec.lengthM);
-        specObj->setProperty("widthM", p.spec.widthM);
-        specObj->setProperty("thicknessM", p.spec.thicknessM);
-        specObj->setProperty("archHeightM", p.spec.archHeightM);
-        specObj->setProperty("undercutDepth", p.spec.undercutDepth);
-        specObj->setProperty("waistCurve", p.spec.waistCurve);
-        specObj->setProperty("edgeTaperRatio", p.spec.edgeTaperRatio);
-        specObj->setProperty("micDistanceRatio", p.spec.micDistanceRatio);
-        specObj->setProperty("micAngleDeg", p.spec.micAngleDeg);
-        specObj->setProperty("micHeightRatio", p.spec.micHeightRatio);
-        specObj->setProperty("ribCount", p.spec.ribCount);
-        specObj->setProperty("ribStiffnessScale", p.spec.ribStiffnessScale);
-        specObj->setProperty("ribHeightM", p.spec.ribHeightM);
-        specObj->setProperty("materialId", static_cast<int>(p.spec.material.id));
-        specObj->setProperty("youngsModulusGPa", p.spec.material.youngsModulusPa / 1e9);
-        specObj->setProperty("anisotropyRatio", p.spec.material.transverseRatio);
-        specObj->setProperty("poissonRatio", p.spec.material.poissonRatio);
-        specObj->setProperty("densityKgM3", p.spec.material.densityKgM3);
-        specObj->setProperty("rayleighAlpha", p.spec.material.rayleighAlpha);
-        specObj->setProperty("grainAngleDeg", p.spec.material.grainAngleDeg);
-        specObj->setProperty("cavityEnabled", p.spec.cavity.enabled);
-        specObj->setProperty("soundholeRadiusM", p.spec.cavity.soundholeRadiusM);
-        specObj->setProperty("stringsEnabled", p.spec.stringNetwork.enabled);
-        specObj->setProperty("stringCount", p.spec.stringNetwork.numDisplayStrings);
-        specObj->setProperty("stringMaterial", p.spec.stringNetwork.stringMaterial);
-        specObj->setProperty("stringGaugeMm", p.spec.stringNetwork.stringGaugeMm);
-        specObj->setProperty("stringTensionN", p.spec.stringNetwork.stringTensionN);
-        specObj->setProperty("bridgeU", p.spec.stringNetwork.bridgeU);
-        specObj->setProperty("bridgeV", p.spec.stringNetwork.bridgeV);
-
-        auto* synthObj = new juce::DynamicObject();
-        synthObj->setProperty("excitation", static_cast<int>(p.synth.excitation));
-        synthObj->setProperty("pitchTracked", p.synth.pitchTracked);
-        synthObj->setProperty("strikeU", p.synth.strikeU);
-        synthObj->setProperty("strikeV", p.synth.strikeV);
-        synthObj->setProperty("hammerHardness", p.synth.hammerHardness);
-        synthObj->setProperty("dampingScale", p.synth.dampingScale);
-        synthObj->setProperty("brightness", p.synth.brightness);
-        synthObj->setProperty("stringMix", p.synth.stringMix);
-        synthObj->setProperty("inharmonicity", p.synth.stringInharmonicity);
-        synthObj->setProperty("unisonDetune", p.synth.unisonDetune);
-        synthObj->setProperty("nonlinearity", p.synth.nonlinearity);
-        synthObj->setProperty("stereoWidth", p.synth.stereoWidth);
-        synthObj->setProperty("masterGain", p.synth.masterGain);
-        synthObj->setProperty("rollRate", p.synth.rollRate);
-        synthObj->setProperty("roomType", p.synth.roomType);
-        synthObj->setProperty("roomMix", p.synth.roomMix);
-        synthObj->setProperty("roomSize", p.synth.roomSize);
-        synthObj->setProperty("playMode", p.synth.playMode);
-        synthObj->setProperty("samplerRoot", p.synth.samplerRoot);
-        synthObj->setProperty("samplerAttack", p.synth.samplerAttack);
-        synthObj->setProperty("samplerRelease", p.synth.samplerRelease);
-        synthObj->setProperty("samplerLoop", p.synth.samplerLoop);
-        synthObj->setProperty("strikeAngle", p.synth.strikeAngle);
-        synthObj->setProperty("surfaceTexture", p.synth.surfaceTexture);
-        synthObj->setProperty("fxMix", p.synth.fxMix);
-        synthObj->setProperty("fxInputGain", p.synth.fxInputGain);
-        synthObj->setProperty("fxInputHpf", p.synth.fxInputHpf);
-        synthObj->setProperty("physicsMode", p.synth.physicsMode);
-
-        auto* item = new juce::DynamicObject();
-        item->setProperty("id", p.id);
-        item->setProperty("slug", juce::String(p.slug));
-        item->setProperty("name", juce::String(p.name));
-        item->setProperty("spec", juce::var(specObj));
-        item->setProperty("synth", juce::var(synthObj));
-        arr.add(juce::var(item));
+        const juce::var item = juce::JSON::parse(juce::String(ff::serializeInstrumentJson(p)));
+        if (item.isObject()) arr.add(item);
     }
     return juce::var(arr);
 }
@@ -740,57 +760,78 @@ void FormantForgeProcessor::setCurrentProgram(int index) {
                 case ff::ParamId::RoomType: val = static_cast<float>(preset.synth.roomType); break;
                 case ff::ParamId::RoomMix: val = preset.synth.roomMix; break;
                 case ff::ParamId::RoomSize: val = preset.synth.roomSize; break;
+                case ff::ParamId::RoomDecay: val = preset.synth.roomDecay; break;
                 case ff::ParamId::PlayMode: val = static_cast<float>(preset.synth.playMode); break;
                 case ff::ParamId::SamplerRoot: val = static_cast<float>(preset.synth.samplerRoot); break;
                 case ff::ParamId::SamplerAttack: val = preset.synth.samplerAttack; break;
                 case ff::ParamId::SamplerRelease: val = preset.synth.samplerRelease; break;
                 case ff::ParamId::SamplerLoop: val = preset.synth.samplerLoop ? 1.0f : 0.0f; break;
                 case ff::ParamId::StrikeAngle: val = preset.synth.strikeAngle; break;
+                case ff::ParamId::StrikeAzimuth: val = preset.synth.strikeAzimuth; break;
                 case ff::ParamId::SurfaceTexture: val = preset.synth.surfaceTexture; break;
+                case ff::ParamId::HandDamping: val = preset.synth.handDamping; break;
                 case ff::ParamId::FxMix: val = preset.synth.fxMix; break;
                 case ff::ParamId::FxInputGain: val = preset.synth.fxInputGain; break;
                 case ff::ParamId::FxInputHpf: val = preset.synth.fxInputHpf; break;
                 case ff::ParamId::PhysicsMode: val = preset.synth.physicsMode ? 1.0f : 0.0f; break;
+                case ff::ParamId::Count:
                 default: break;
             }
             p->setValueNotifyingHost(p->convertTo0to1(val));
         }
     }
     requestSpecSolve(preset.spec);
+    dirtyParamMask_.fetch_or((1ULL << descs.size()) - 1ULL, std::memory_order_release);
+    hostSpecRevision_.fetch_add(1, std::memory_order_release);
 }
 
 void FormantForgeProcessor::getStateInformation(juce::MemoryBlock& destData) {
     auto state = apvts_.copyState();
     {
         std::lock_guard<std::mutex> lock(uiStateMutex_);
-        state.setProperty("bodyType", static_cast<int>(activeSpec_.bodyType), nullptr);
-        state.setProperty("boundary", static_cast<int>(activeSpec_.boundary), nullptr);
-        state.setProperty("lengthM", activeSpec_.lengthM, nullptr);
-        state.setProperty("widthM", activeSpec_.widthM, nullptr);
-        state.setProperty("thicknessM", activeSpec_.thicknessM, nullptr);
-        state.setProperty("archHeightM", activeSpec_.archHeightM, nullptr);
-        state.setProperty("waistCurve", activeSpec_.waistCurve, nullptr);
-        state.setProperty("edgeTaperRatio", activeSpec_.edgeTaperRatio, nullptr);
-        state.setProperty("micDistanceRatio", activeSpec_.micDistanceRatio, nullptr);
-        state.setProperty("micAngleDeg", activeSpec_.micAngleDeg, nullptr);
-        state.setProperty("micHeightRatio", activeSpec_.micHeightRatio, nullptr);
-        state.setProperty("bridgeU", activeSpec_.stringNetwork.bridgeU, nullptr);
-        state.setProperty("bridgeV", activeSpec_.stringNetwork.bridgeV, nullptr);
-        state.setProperty("ribCount", activeSpec_.ribCount, nullptr);
-        state.setProperty("ribStiffnessScale", activeSpec_.ribStiffnessScale, nullptr);
-        state.setProperty("materialId", static_cast<int>(activeSpec_.material.id), nullptr);
-        state.setProperty("youngsModulusGPa", activeSpec_.material.youngsModulusPa / 1e9, nullptr);
-        state.setProperty("anisotropyRatio", activeSpec_.material.transverseRatio, nullptr);
-        state.setProperty("cavityEnabled", activeSpec_.cavity.enabled, nullptr);
-        state.setProperty("stringsEnabled", activeSpec_.stringNetwork.enabled, nullptr);
+        const auto& spec = latestRequestedSpec_;
+        state.setProperty("bodyType", static_cast<int>(spec.bodyType), nullptr);
+        state.setProperty("boundary", static_cast<int>(spec.boundary), nullptr);
+        state.setProperty("lengthM", spec.lengthM, nullptr);
+        state.setProperty("widthM", spec.widthM, nullptr);
+        state.setProperty("thicknessM", spec.thicknessM, nullptr);
+        state.setProperty("archHeightM", spec.archHeightM, nullptr);
+        state.setProperty("waistCurve", spec.waistCurve, nullptr);
+        state.setProperty("edgeTaperRatio", spec.edgeTaperRatio, nullptr);
+        state.setProperty("micDistanceRatio", spec.micDistanceRatio, nullptr);
+        state.setProperty("micAngleDeg", spec.micAngleDeg, nullptr);
+        state.setProperty("micHeightRatio", spec.micHeightRatio, nullptr);
+        state.setProperty("bridgeU", spec.stringNetwork.bridgeU, nullptr);
+        state.setProperty("bridgeV", spec.stringNetwork.bridgeV, nullptr);
+        state.setProperty("ribCount", spec.ribCount, nullptr);
+        state.setProperty("ribStiffnessScale", spec.ribStiffnessScale, nullptr);
+        state.setProperty("materialId", static_cast<int>(spec.material.id), nullptr);
+        state.setProperty("youngsModulusGPa", spec.material.youngsModulusPa / 1e9, nullptr);
+        state.setProperty("anisotropyRatio", spec.material.transverseRatio, nullptr);
+        state.setProperty("cavityEnabled", spec.cavity.enabled, nullptr);
+        state.setProperty("stringsEnabled", spec.stringNetwork.enabled, nullptr);
 
         ff::FactoryPreset stateWrap;
         stateWrap.id = currentProgram_;
-        stateWrap.name = activeSpec_.presetName;
-        stateWrap.spec = activeSpec_;
+        stateWrap.name = spec.presetName;
+        stateWrap.spec = spec;
         state.setProperty("workshopShapeJson", juce::String(ff::serializeInstrumentJson(stateWrap)), nullptr);
         if (compareSlotsJson_.isNotEmpty()) {
             state.setProperty("compareSlotsJson", compareSlotsJson_, nullptr);
+        }
+        if (savedIsCustomMesh_ && !savedCustomMeshBytes_.empty()) {
+            state.setProperty("customMeshBase64",
+                              juce::Base64::toBase64(savedCustomMeshBytes_.data(), savedCustomMeshBytes_.size()),
+                              nullptr);
+            state.setProperty("customMeshName", savedCustomMeshName_, nullptr);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(samplerExportMutex_);
+        if (capturedValidCache_) {
+            state.setProperty("hasCapturedSampler", true, nullptr);
+            state.setProperty("captureRootNote", lastCaptureRootNote_, nullptr);
+            state.setProperty("captureVelocity", static_cast<double>(lastCaptureVelocity_), nullptr);
         }
     }
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
@@ -836,7 +877,29 @@ void FormantForgeProcessor::setStateInformation(const void* data, int sizeInByte
             std::lock_guard<std::mutex> lock(uiStateMutex_);
             compareSlotsJson_ = tree.hasProperty("compareSlotsJson") ? tree["compareSlotsJson"].toString() : juce::String();
         }
-        requestSpecSolve(spec);
+        bool restoredCustom = false;
+        if (tree.hasProperty("customMeshBase64")) {
+            const juce::String b64 = tree["customMeshBase64"].toString();
+            const juce::String fname = tree.hasProperty("customMeshName") ? tree["customMeshName"].toString() : juce::String("custom.obj");
+            juce::MemoryBlock decoded;
+            juce::MemoryOutputStream mos(decoded, false);
+            if (b64.isNotEmpty() && juce::Base64::convertFromBase64(mos, b64) && decoded.getSize() > 0) {
+                const auto* ptr = static_cast<const uint8_t*>(decoded.getData());
+                std::vector<uint8_t> bytes(ptr, ptr + decoded.getSize());
+                requestCustomMeshSolve(std::move(bytes), fname, spec);
+                restoredCustom = true;
+            }
+        }
+        if (!restoredCustom) {
+            requestSpecSolve(spec);
+        }
+        if (tree.hasProperty("hasCapturedSampler") && static_cast<bool>(tree["hasCapturedSampler"])) {
+            const int capRoot = tree.hasProperty("captureRootNote") ? static_cast<int>(tree["captureRootNote"]) : 60;
+            const float capVel = tree.hasProperty("captureVelocity") ? static_cast<float>(static_cast<double>(tree["captureVelocity"])) : 0.92f;
+            requestCaptureSweetSpot(capRoot, capVel);
+        }
+        dirtyParamMask_.fetch_or((1ULL << ff::getParamDescriptors().size()) - 1ULL, std::memory_order_release);
+        hostSpecRevision_.fetch_add(1, std::memory_order_release);
     }
 }
 

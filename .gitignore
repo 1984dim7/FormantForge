@@ -25,3 +25,10 @@ docs/brand/logo-exploration/
 # Wrangler local state
 .wrangler/
 site-worker/.wrangler/
+
+# Raw Tripo exports (shipped copies are quantized into packages/web-ui/public/models/materials)
+tripo/
+
+# macOS folder icon resource, Python caches
+Icon
+__pycache__/

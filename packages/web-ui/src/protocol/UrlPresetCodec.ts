@@ -15,7 +15,7 @@ export interface SharedInstrument {
 export const INST_HASH_KEY = 'inst';
 const MAX_NAME_LENGTH = 80;
 const MAX_PAYLOAD_CHARS = 8192;
-const VALID_BODY_TYPES = [0, 1, 2, 3, 4, 6];
+const VALID_BODY_TYPES = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10];
 
 type Kind = 'int' | 'float' | 'bool';
 interface FieldDef<K> {
@@ -28,7 +28,7 @@ interface FieldDef<K> {
 // Ranges mirror the UI slider limits in main.ts; field order defines the wire format.
 const SPEC_FIELDS: FieldDef<keyof InstrumentSpecJson>[] = [
   { key: 'presetId', kind: 'int', min: 0, max: 9999 },
-  { key: 'bodyType', kind: 'int', min: 0, max: 6 },
+  { key: 'bodyType', kind: 'int', min: 0, max: 10 },
   { key: 'boundary', kind: 'int', min: 0, max: 4 },
   { key: 'lengthM', kind: 'float', min: 0.14, max: 1.8 },
   { key: 'widthM', kind: 'float', min: 0.05, max: 1.4 },
@@ -38,12 +38,12 @@ const SPEC_FIELDS: FieldDef<keyof InstrumentSpecJson>[] = [
   { key: 'ribCount', kind: 'int', min: 0, max: 10 },
   { key: 'ribStiffnessScale', kind: 'float', min: 0.2, max: 3 },
   { key: 'ribHeightM', kind: 'float', min: 0, max: 0.2 },
-  { key: 'materialId', kind: 'int', min: 0, max: 12 },
-  { key: 'youngsModulusGPa', kind: 'float', min: 1, max: 1150 },
-  { key: 'anisotropyRatio', kind: 'float', min: 0.04, max: 1 },
-  { key: 'poissonRatio', kind: 'float', min: 0.08, max: 0.46 },
-  { key: 'densityKgM3', kind: 'float', min: 200, max: 22000 },
-  { key: 'rayleighAlpha', kind: 'float', min: 0.08, max: 6 },
+  { key: 'materialId', kind: 'int', min: 0, max: 39 },
+  { key: 'youngsModulusGPa', kind: 'float', min: 0.02, max: 1150 },
+  { key: 'anisotropyRatio', kind: 'float', min: 0.03, max: 1 },
+  { key: 'poissonRatio', kind: 'float', min: -0.45, max: 0.48 },
+  { key: 'densityKgM3', kind: 'float', min: 80, max: 22000 },
+  { key: 'rayleighAlpha', kind: 'float', min: 0.05, max: 18 },
   { key: 'grainAngleDeg', kind: 'float', min: -180, max: 180 },
   { key: 'cavityEnabled', kind: 'bool', min: 0, max: 1 },
   { key: 'soundholeRadiusM', kind: 'float', min: 0, max: 0.5 },
@@ -54,7 +54,11 @@ const SPEC_FIELDS: FieldDef<keyof InstrumentSpecJson>[] = [
   { key: 'edgeTaperRatio', kind: 'float', min: 0.35, max: 1.2 },
   { key: 'micDistanceRatio', kind: 'float', min: 0.25, max: 3 },
   { key: 'micAngleDeg', kind: 'float', min: 0, max: 90 },
-  { key: 'micHeightRatio', kind: 'float', min: -0.5, max: 1.5 }
+  { key: 'micHeightRatio', kind: 'float', min: -0.5, max: 1.5 },
+  { key: 'stringCount', kind: 'int', min: 1, max: 24 },
+  { key: 'stringMaterial', kind: 'int', min: 0, max: 4 },
+  { key: 'stringGaugeMm', kind: 'float', min: 0.2, max: 2.5 },
+  { key: 'stringTensionN', kind: 'float', min: 15, max: 220 }
 ];
 
 const SYNTH_FIELDS: FieldDef<keyof SynthParamsJson>[] = [
@@ -63,7 +67,7 @@ const SYNTH_FIELDS: FieldDef<keyof SynthParamsJson>[] = [
   { key: 'strikeU', kind: 'float', min: 0, max: 1 },
   { key: 'strikeV', kind: 'float', min: 0, max: 1 },
   { key: 'hammerHardness', kind: 'float', min: 0, max: 1 },
-  { key: 'dampingScale', kind: 'float', min: 0.15, max: 2.5 },
+  { key: 'dampingScale', kind: 'float', min: 0.15, max: 2.8 },
   { key: 'brightness', kind: 'float', min: 0, max: 1 },
   { key: 'stringMix', kind: 'float', min: 0, max: 1 },
   { key: 'inharmonicity', kind: 'float', min: 0, max: 1 },
@@ -77,7 +81,13 @@ const SYNTH_FIELDS: FieldDef<keyof SynthParamsJson>[] = [
   { key: 'fxMix', kind: 'float', min: 0, max: 1 },
   { key: 'fxInputGain', kind: 'float', min: 0, max: 2 },
   { key: 'fxInputHpf', kind: 'float', min: 20, max: 2000 },
-  { key: 'physicsMode', kind: 'bool', min: 0, max: 1 }
+  { key: 'physicsMode', kind: 'bool', min: 0, max: 1 },
+  { key: 'strikeAzimuth', kind: 'float', min: 0, max: 360 },
+  { key: 'handDamping', kind: 'float', min: 0, max: 1 },
+  { key: 'roomType', kind: 'int', min: 0, max: 7 },
+  { key: 'roomMix', kind: 'float', min: 0, max: 1 },
+  { key: 'roomSize', kind: 'float', min: 0.5, max: 2 },
+  { key: 'roomDecay', kind: 'float', min: 0, max: 1 }
 ];
 
 function toBase64Url(bytes: Uint8Array): string {

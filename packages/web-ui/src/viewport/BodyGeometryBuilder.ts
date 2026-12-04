@@ -79,7 +79,7 @@ export function buildDisplayBodyGeometry(bundle: SolvedMeshBundle, thicknessM: n
   const halfThick = Math.max(0.0012, Math.min(0.025, thicknessM * 0.5));
   const rimVertCount = boundaryEdges.length * 4;
   const totalVerts = nv * 2 + rimVertCount;
-  const totalTris = srcIdx.length + boundaryEdges.length * 6;
+  const totalTris = srcIdx.length * 2 + boundaryEdges.length * 6;
 
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
@@ -584,24 +584,58 @@ export async function loadCondenserMicModel(
 }
 
 /**
- * Builds a sculpted acoustic bridge base with a bone/brass saddle bar.
+ * Builds a sculpted acoustic bridge (carved maple arch for violin/cello, ebony+saddle otherwise).
  */
-export function buildBridgeMesh(): THREE.Group {
+export function buildBridgeMesh(bodyType?: number): THREE.Group {
   const group = new THREE.Group();
 
+  if (bodyType === 8) {
+    // Violin / Cello sculpted maple arch bridge with two feet + tapered top crest
+    const mapleMat = new THREE.MeshStandardMaterial({ color: 0xd9b37c, roughness: 0.56, metalness: 0.05 });
+    const crestMat = new THREE.MeshStandardMaterial({ color: 0xecd0a2, roughness: 0.42, metalness: 0.06 });
+
+    const footL = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.005, 0.016), mapleMat);
+    footL.position.set(0, 0.0025, -0.022);
+    footL.castShadow = true;
+
+    const footR = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.005, 0.016), mapleMat);
+    footR.position.set(0, 0.0025, 0.022);
+    footR.castShadow = true;
+
+    const bodyPlate = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.020, 0.056), mapleMat);
+    bodyPlate.position.set(0, 0.014, 0);
+    bodyPlate.castShadow = true;
+    bodyPlate.receiveShadow = true;
+
+    const heartCutout = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0055, 0.0055, 0.0085, 14),
+      new THREE.MeshStandardMaterial({ color: 0x1e1510, roughness: 0.85, metalness: 0.05 })
+    );
+    heartCutout.rotation.z = Math.PI / 2;
+    heartCutout.position.set(0, 0.015, 0);
+
+    const archCrest = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.006, 20, 1, false, -0.75, 1.5), crestMat);
+    archCrest.rotation.z = Math.PI / 2;
+    archCrest.position.set(0, -0.004, 0);
+    archCrest.castShadow = true;
+
+    group.add(footL, footR, bodyPlate, heartCutout, archCrest);
+    return group;
+  }
+
   const base = new THREE.Mesh(
-    new THREE.BoxGeometry(0.028, 0.014, 0.082),
-    new THREE.MeshStandardMaterial({ color: 0x2b1a14, roughness: 0.42, metalness: 0.08 })
+    new THREE.BoxGeometry(0.026, 0.012, 0.078),
+    new THREE.MeshStandardMaterial({ color: 0x261712, roughness: 0.44, metalness: 0.08 })
   );
   base.castShadow = true;
   base.receiveShadow = true;
   group.add(base);
 
   const saddle = new THREE.Mesh(
-    new THREE.BoxGeometry(0.006, 0.007, 0.072),
+    new THREE.BoxGeometry(0.0055, 0.0065, 0.068),
     new THREE.MeshStandardMaterial({ color: 0xf4b860, roughness: 0.28, metalness: 0.55 })
   );
-  saddle.position.y = 0.009;
+  saddle.position.y = 0.008;
   saddle.castShadow = true;
   group.add(saddle);
 

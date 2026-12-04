@@ -27,3 +27,7 @@ endif()
 add_executable(test_rt_audio test_rt_audio.cpp)
 target_link_libraries(test_rt_audio PRIVATE formant_core)
 add_test(NAME rt_audio COMMAND test_rt_audio)
+
+add_executable(test_modal_bank test_modal_bank.cpp)
+target_link_libraries(test_modal_bank PRIVATE formant_core)
+add_test(NAME modal_bank COMMAND test_modal_bank)

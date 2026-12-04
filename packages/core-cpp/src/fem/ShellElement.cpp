@@ -32,7 +32,7 @@ struct PlateConstants {
 
 PlateConstants plateConstants(const MaterialParams& mat) {
     PlateConstants c;
-    c.nu = std::clamp(mat.poissonRatio, 0.05, 0.48);
+    c.nu = std::clamp(mat.poissonRatio, -0.45, 0.48);
     c.EL = std::max(mat.youngsModulusPa, 1e6);
     c.ET = c.EL * std::clamp(mat.transverseRatio, 0.02, 1.0);
     c.GLT = 0.5 * std::sqrt(c.EL * c.ET) / (1.0 + c.nu);
@@ -226,7 +226,7 @@ void assembleMindlinShellElement(const Vec3 p[3],
 
     outKe = Kb + Ks;
 
-    // Mass: blended consistent + lumped for w, lumped rotary inertia.
+    // Mass: consistent + lumped blend for w, lumped rotary inertia.
     const double rho = std::max(mat.densityKgM3, 50.0);
     const double mTri = rho * t * area;
     const double rotInertia = rho * (t * t * t / 12.0) * area / 3.0;
@@ -284,9 +284,12 @@ void assembleRibBeamElement(const Vec3& p0,
     double b = std::max(width, 0.003);
     double h = std::max(height, 0.004);
     double E = std::max(mat.youngsModulusPa, 1e6) * std::max(stiffnessScale, 0.05);
-    double G = E / (2.0 * (1.0 + std::clamp(mat.poissonRatio, 0.1, 0.45)));
+    double G = plateConstants(mat).GLT * std::max(stiffnessScale, 0.05);
     double I = (b * h * h * h) / 12.0;
-    double J = 0.22 * std::min(b, h) * std::min(b, h) * std::min(b, h) * std::max(b, h);
+    const double aSide = std::max(b, h);
+    const double bSide = std::min(b, h);
+    const double rBA = bSide / aSide;
+    double J = aSide * bSide * bSide * bSide * (1.0 / 3.0 - 0.21 * rBA * (1.0 - std::pow(rBA, 4) / 12.0));
 
     // Bending stiffness about the rib's own centroid, plus the T-beam parallel-axis term when the rib is glued to the
     // plate face (the flange is the plate, so its area counts in proportion to the plate's modulus along the rib).
@@ -327,12 +330,15 @@ void assembleRibBeamElement(const Vec3& p0,
 
     double rho = std::max(mat.densityKgM3, 50.0);
     double mass = rho * b * h * L;
-    outMe(0, 0) = 0.5 * mass;
-    outMe(3, 3) = 0.5 * mass;
-    outMe(1, 1) = 0.5 * mass * (L * L / 24.0);
-    outMe(2, 2) = 0.5 * mass * (L * L / 24.0);
-    outMe(4, 4) = 0.5 * mass * (L * L / 24.0);
-    outMe(5, 5) = 0.5 * mass * (L * L / 24.0);
+    Eigen::Matrix<double, 6, 6> Ml = Eigen::Matrix<double, 6, 6>::Zero();
+    Ml(0, 0) = 0.5 * mass;
+    Ml(3, 3) = 0.5 * mass;
+    Ml(1, 1) = 0.5 * mass * (L * L / 24.0);
+    Ml(4, 4) = 0.5 * mass * (L * L / 24.0);
+    const double polarI = 0.5 * mass * ((b * b + h * h) / 12.0);
+    Ml(2, 2) = polarI;
+    Ml(5, 5) = polarI;
+    outMe = R.transpose() * Ml * R;
 }
 
 } // namespace ff
