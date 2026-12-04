@@ -2,6 +2,8 @@
 build/
 .deps_cache/
 dist-installer/
+dist-installer-windows/
+dist-win-artifacts/
 legacy_proto/build/
 
 # Node / Web UI build outputs
@@ -30,5 +32,6 @@ site-worker/.wrangler/
 tripo/
 
 # macOS folder icon resource, Python caches
-Icon
+Icon
+
 __pycache__/

@@ -5,7 +5,8 @@
 namespace ff::plugin {
 
 /**
- * Offline license key check. No JUCE, no network: macOS Security framework only,
+ * Offline license key check. No JUCE, no network: the OS crypto library only
+ * (Security.framework on Apple, CNG / bcrypt on Windows),
  * so a test binary can link it on its own.
  *
  * Key format (issued by site-worker after a paid Stripe checkout):

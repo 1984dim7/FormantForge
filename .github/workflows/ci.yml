@@ -60,13 +60,64 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-      - name: Build Web UI dist
+          node-version: '22'
+      - name: Build Web UI dist for embedded WebView2
         run: |
-          npm --prefix packages/web-ui install
+          npm --prefix packages/web-ui ci || npm --prefix packages/web-ui install
           npm --prefix packages/web-ui run build
-      - name: Configure & Build Windows VST3 / Standalone
+      - name: License key round trip (CNG verifier)
+        shell: bash
         run: |
-          cmake -S . -B build/plugin-win -DFORMANT_BUILD_TESTS=ON -DFORMANT_BUILD_PLUGIN=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/plugin-win --config Release --parallel
-          ctest --test-dir build/plugin-win -C Release --output-on-failure
+          cmake -S tools/release/license_test -B build/license-test -A x64
+          cmake --build build/license-test --config Release
+          VERIFY_BIN=build/license-test/Release/verify.exe bash tools/release/license_test/run.sh
+      - name: Configure, build and test (VST3 + Standalone, x64 Release)
+        shell: pwsh
+        run: |
+          cmake --preset plugin-windows -DFORMANT_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset plugin-windows --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/plugin-windows -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $match = Select-String -Path CMakeLists.txt -Pattern '^project\(FormantForge VERSION ([0-9.]+)'
+          if (-not $match) { throw "Could not read the version from CMakeLists.txt" }
+          $version = $match.Matches[0].Groups[1].Value
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else { "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DMyAppVersion=$version" "tools\release\build_windows_installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage Windows artifacts
+        shell: pwsh
+        run: |
+          $artRoot = "dist-win-artifacts"
+          New-Item -ItemType Directory -Force -Path "$artRoot/VST3", "$artRoot/Standalone", "$artRoot/Installer" | Out-Null
+
+          $juceOut  = "build/plugin-windows/packages/plugin-juce"
+          $vst3Inst = "$juceOut/FormantForgePlugin_artefacts/Release/VST3/FormantForge.vst3"
+          $vst3Fx   = "$juceOut/FormantForgeFX_artefacts/Release/VST3/FormantForge FX.vst3"
+          $appExe   = "$juceOut/FormantForgePlugin_artefacts/Release/Standalone/FormantForge.exe"
+          $setupExe = Get-ChildItem -Path "dist-installer-windows" -Filter "FormantForge-*-Windows-x64-Setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+
+          if (-not (Test-Path -LiteralPath $vst3Inst)) { throw "Missing instrument VST3: $vst3Inst" }
+          if (-not (Test-Path -LiteralPath $vst3Fx))   { throw "Missing FX VST3: $vst3Fx" }
+          if (-not (Test-Path -LiteralPath $appExe))   { throw "Missing standalone EXE: $appExe" }
+          if (-not $setupExe)                          { throw "Missing installer EXE in dist-installer-windows/" }
+
+          Copy-Item -Recurse -Force -LiteralPath $vst3Inst "$artRoot/VST3/"
+          Copy-Item -Recurse -Force -LiteralPath $vst3Fx   "$artRoot/VST3/"
+          Copy-Item -Force -LiteralPath $appExe            "$artRoot/Standalone/"
+          Copy-Item -Force -LiteralPath $setupExe.FullName "$artRoot/Installer/"
+      - name: Upload Windows artifacts (VST3 + Standalone + installer)
+        uses: actions/upload-artifact@v4
+        with:
+          name: FormantForge-Windows-x64
+          path: dist-win-artifacts
+          if-no-files-found: error

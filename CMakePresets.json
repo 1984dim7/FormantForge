@@ -61,6 +61,23 @@
       }
     },
     {
+      "name": "plugin-windows",
+      "displayName": "JUCE 8 Windows x64 VST3 + Standalone",
+      "generator": "Visual Studio 17 2022",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "binaryDir": "${sourceDir}/build/plugin-windows",
+      "cacheVariables": {
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded$<$<CONFIG:Debug>:Debug>",
+        "FORMANT_BUILD_TESTS": "OFF",
+        "FORMANT_BUILD_ANALYZER": "OFF",
+        "FORMANT_BUILD_WASM": "OFF",
+        "FORMANT_BUILD_PLUGIN": "ON"
+      }
+    },
+    {
       "name": "plugin-ios",
       "displayName": "JUCE 8 iOS Standalone + AUv3 (Xcode, device)",
       "generator": "Xcode",
@@ -90,6 +107,7 @@
     { "name": "core-debug", "configurePreset": "core-debug" },
     { "name": "wasm-release", "configurePreset": "wasm-release" },
     { "name": "plugin-macos", "configurePreset": "plugin-macos" },
+    { "name": "plugin-windows", "configurePreset": "plugin-windows", "configuration": "Release" },
     { "name": "plugin-ios", "configurePreset": "plugin-ios", "configuration": "Release" },
     { "name": "plugin-ios-sim", "configurePreset": "plugin-ios-sim", "configuration": "Debug" }
   ],

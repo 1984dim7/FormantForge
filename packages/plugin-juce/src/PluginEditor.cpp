@@ -1,6 +1,8 @@
 #include "PluginEditor.hpp"
 #include "LicenseManager.hpp"
 
+#include <algorithm>
+
 #ifdef FORMANT_HAS_WEB_ZIP
 #include "BinaryData.h"
 #endif
@@ -27,11 +29,29 @@ juce::String mimeTypeForPath(const juce::String& path) {
 juce::WebBrowserComponent::Options makeWebOptions(
     std::function<void(const juce::var&)> onMsg,
     juce::WebBrowserComponent::ResourceProvider provider) {
-    return juce::WebBrowserComponent::Options{}
+    auto opts = juce::WebBrowserComponent::Options{}
         .withNativeIntegrationEnabled(true)
         .withKeepPageLoadedWhenBrowserIsHidden()
         .withEventListener("formantMsg", std::move(onMsg))
         .withResourceProvider(std::move(provider));
+
+#if JUCE_WINDOWS
+    const auto userDataDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("Altview Audio")
+        .getChildFile("FormantForge")
+        .getChildFile("WebView2");
+    userDataDir.createDirectory();
+
+    opts = opts
+        .withBackend(juce::WebBrowserComponent::Options::Backend::webview2)
+        .withWinWebView2Options(
+            juce::WebBrowserComponent::Options::WinWebView2{}
+                .withUserDataFolder(userDataDir)
+                .withStatusBarDisabled()
+                .withBackgroundColour(juce::Colour(0xff070b11)));
+#endif
+
+    return opts;
 }
 
 } // namespace
