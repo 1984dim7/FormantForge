@@ -1,7 +1,7 @@
 # FormantForge Commercial Launch & Distribution Playbook
 
 Target pricing:
-- **macOS (Instrument + FX / VST3, AUv2, Standalone)**: **$49 launch** → **$79 regular** (one-time via Stripe Managed Payments, Stripe is Merchant of Record)
+- **macOS (Instrument + FX / VST3, AUv2, Standalone)**: **$29** (decided 2026-12-06; earlier $79 with a $49 promo code) (one-time via Stripe Managed Payments, Stripe is Merchant of Record)
 - **iOS / iPadOS (Standalone + AUv3)**: **$14.99 – $19.99** (App Store, **zero external license/payment UI**)
 - **Web Browser WASM Demo (`?edition=trial`)**: **Free** (4 instruments unlocked)
 
@@ -29,7 +29,7 @@ Lemon Squeezy stopped taking new stores (Nov 2026) and stops payments on 2027-03
 - **Test**: `./tools/release/license_test/run.sh` (Worker signs, app verifies; tampered and foreign keys rejected; Worker against a stubbed Stripe).
 
 Setup, once:
-1. Stripe: create the product **FormantForge Desktop (macOS)**, price **USD 79, one-time** (launch $49 as a coupon).
+1. Stripe: create the product **FormantForge Desktop (macOS)**, price **USD 29, one-time** (no promo code needed).
 2. Stripe: create a **Payment Link** for it. Under *After payment*, choose *Don't show confirmation page* and redirect to
    `https://formantforge.ormant-orge.workers.dev/thanks?session_id={CHECKOUT_SESSION_ID}`
 3. Stripe: Developers > API keys > **Create restricted key**, permission *Checkout Sessions: Read* only.
@@ -88,3 +88,25 @@ The Worker host below keeps what needs a server or was given to Stripe: `/thanks
 - `/` serves `site/index.html`; `/refund`, `/terms`, `/privacy` are the policy pages Stripe reviews
 - `/thanks?session_id=...` shows the buyer their key and download (from `/api/license`)
 - `/demo/?edition=trial` runs the WASM synth in the visitor's browser (a `_headers` file adds the cross-origin isolation headers)
+
+---
+
+## Analytics (visitors, clicks, abandoned checkouts)
+
+Cookie-free counting, added 2026-12-06. `site/ff-track.js` (landing page, /thanks) and `packages/web-ui/src/config/siteEvents.ts` (trial demo only) send events to the license Worker (`POST /api/e`, `site-worker/src/stats.js`), which keeps them in the D1 database `formantforge-analytics` for 400 days. Visitors are a daily hash of IP + browser + a secret, so they are unique per day. The checkout outcome comes from Stripe: Checkout Sessions created in the period, split into paid, expired (abandoned: opened the Stripe page and did not pay within 24 h) and still open. The privacy page describes all of this; keep it in step when an event is added.
+
+Dashboard: https://formantforge.ormant-orge.workers.dev/stats (asks for the token once per browser).
+
+Setup, once:
+1. The database exists (binding `DB` in `site-worker/wrangler.jsonc`). Schema changes go in `site-worker/migrations/`, then:
+   ```bash
+   npx wrangler d1 migrations apply formantforge-analytics --remote --config site-worker/wrangler.jsonc
+   ```
+2. The dashboard token (any long random string; it also salts the visitor hash, so changing it only restarts the daily visitor codes):
+   ```bash
+   npx wrangler secret put STATS_TOKEN --config site-worker/wrangler.jsonc
+   ```
+3. The Stripe restricted key already has *Checkout Sessions: Read*, which is all the dashboard needs.
+4. Optional: put the Payment Link id (`plink_...`) in `STRIPE_PAYMENT_LINK_ID` to count only that link's checkouts.
+
+Label links you post with `?ref=instagram` (or `utm_source=`), for example `https://dim7.jp/FormantForge/?ref=instagram`; the dashboard lists them. Test: `node tools/release/license_test/stats_test.mjs`.

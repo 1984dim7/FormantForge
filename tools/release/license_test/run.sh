@@ -28,4 +28,5 @@ expect "not a key"            1 "LS-1234-5678"
 n=0; while IFS= read -r k; do "$VERIFY" "$PUB" "$k" >/dev/null || { echo "FAIL batch key $n"; fail=1; }; n=$((n+1)); done < <(get many)
 echo "ok   $n more valid keys (covers r/s with leading zero bytes and high bits)"
 node "$HERE/worker_test.mjs" || fail=1
+node --no-warnings "$HERE/stats_test.mjs" || fail=1
 exit $fail

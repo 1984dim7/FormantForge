@@ -31,6 +31,22 @@
         "dev"
       ],
       "port": 5173
+    },
+    {
+      "name": "worker-dev",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "wrangler",
+        "dev",
+        "--config",
+        "site-worker/wrangler.jsonc",
+        "--port",
+        "8787",
+        "--local",
+        "--var",
+        "STATS_TOKEN:local-preview-token"
+      ],
+      "port": 8787
     }
   ]
 }

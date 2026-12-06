@@ -8,9 +8,16 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*", "/", "/index.html", "/demo", "/demo/*"]
   },
+  // Site analytics (src/stats.js). Schema: migrations/; apply with
+  //   npx wrangler d1 migrations apply formantforge-analytics --remote --config site-worker/wrangler.jsonc
+  "d1_databases": [
+    { "binding": "DB", "database_name": "formantforge-analytics", "database_id": "02b70132-3271-45b8-9060-4285fdcd7064", "migrations_dir": "migrations" }
+  ],
   "vars": {
     // Fill in after creating the product and the macOS download (see LAUNCH_PLAYBOOK.md).
     "STRIPE_PRODUCT_ID": "prod_VjuBChaxvKewZj",
+    // Optional: count only checkouts from this Payment Link (plink_...) on /stats.
+    "STRIPE_PAYMENT_LINK_ID": "",
     "DOWNLOAD_URL": "https://github.com/1984dim7/FormantForge/releases/download/v2.1.0/FormantForge-2.1.0-macOS.pkg"
   }
 }

@@ -1,9 +1,11 @@
 // formantforge Worker: serves the static site and issues license keys.
 //   GET /api/license?session_id=cs_...  ->  { key, email, download }
+//   POST /api/e, GET /api/stats, page /stats  ->  site analytics (stats.js)
 // Stripe's Payment Link sends buyers to /thanks?session_id={CHECKOUT_SESSION_ID}.
 // Secrets: STRIPE_SECRET_KEY (restricted, Checkout Sessions: read), LICENSE_PRIVATE_JWK.
 // Vars:    STRIPE_PRODUCT_ID (optional check), DOWNLOAD_URL.
 import { importSigningKey, signLicense } from './license.js';
+import { preflight, recordEvent, stats } from './stats.js';
 
 const OFFICIAL_SITE = 'https://dim7.jp/FormantForge';
 
@@ -46,6 +48,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/license' && request.method === 'GET') return issueLicense(url, env);
+    if (url.pathname === '/api/e' && request.method === 'POST') return recordEvent(request, env);
+    if (url.pathname === '/api/e' && request.method === 'OPTIONS') return preflight(request);
+    if (url.pathname === '/api/stats' && request.method === 'GET') return stats(request, env);
     if (url.pathname.startsWith('/api/')) return json({ error: 'Not found' }, 404);
     // The official site is https://dim7.jp/FormantForge/ (GitHub Pages). This host keeps /thanks, /api and the
     // policy pages Stripe reviewed; its home page and trial demo send visitors there.

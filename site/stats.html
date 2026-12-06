@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>FormantForge 集計</title>
+  <style>
+    :root {
+      --bg-stage: #070b11; --bg-panel: #0d131f; --border: #1e2b42;
+      --cyan: #3df2ff; --amber: #ffb347; --red: #ff6b6b; --text: #e7effa; --muted: #8fa3bf;
+      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--bg-stage); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 24px; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+    header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+    header .range { font-family: var(--mono); color: var(--muted); font-size: 13px; }
+    .controls { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+    select, input, button { font: inherit; color: var(--text); background: var(--bg-panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    button { cursor: pointer; }
+    button:hover, select:hover { border-color: #33476a; }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+    .login { max-width: 420px; margin: 64px auto; display: grid; gap: 12px; }
+    .login p { color: var(--muted); margin: 0; }
+    .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin: 24px 0; }
+    .kpi { background: var(--bg-panel); padding: 14px 16px; }
+    .kpi .label { color: var(--muted); font-size: 12px; }
+    .kpi .value { font-family: var(--mono); font-size: 26px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+    .kpi .sub { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+    h2 { font-size: 14px; font-weight: 600; margin: 32px 0 10px; }
+    .note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+    .funnel { display: grid; gap: 6px; }
+    .step { display: grid; grid-template-columns: 200px 1fr 70px 70px; gap: 12px; align-items: center; }
+    .step .bar { height: 18px; background: var(--bg-panel); border-radius: 3px; overflow: hidden; }
+    .step .bar i { display: block; height: 100%; background: var(--cyan); opacity: .8; }
+    .step.money .bar i { background: var(--amber); }
+    .step.lost .bar i { background: var(--red); opacity: .7; }
+    .step .n, .step .pct { font-family: var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+    .step .pct { color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    th { color: var(--muted); font-weight: 400; font-family: inherit; font-size: 12px; }
+    th:first-child, td:first-child { text-align: left; }
+    .scroll { overflow-x: auto; }
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 24px; }
+    .error { color: var(--red); }
+    .zero { color: #3a4a63; }
+    @media (max-width: 640px) { .step { grid-template-columns: 130px 1fr 54px 54px; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>FormantForge 集計</h1>
+    <span class="range" id="range"></span>
+    <div class="controls" id="controls" hidden>
+      <select id="days" aria-label="期間">
+        <option value="1">今日</option>
+        <option value="7">7日</option>
+        <option value="30" selected>30日</option>
+        <option value="90">90日</option>
+        <option value="365">365日</option>
+      </select>
+      <button id="reload" type="button">更新</button>
+      <button id="logout" type="button">ログアウト</button>
+    </div>
+  </header>
+
+  <form class="login" id="login" hidden>
+    <p>集計トークンを入れてください（<span class="num">wrangler secret put STATS_TOKEN</span> で設定した値）。このブラウザに保存されます。</p>
+    <input id="token" type="password" autocomplete="current-password" aria-label="集計トークン" required />
+    <button type="submit">開く</button>
+    <p class="error" id="login-error"></p>
+  </form>
+
+  <main id="out" hidden></main>
+</div>
+<script>
+// Served only by the license Worker (it holds the data). Opened anywhere else, go there.
+const LICENSE_HOST = 'formantforge.ormant-orge.workers.dev';
+if (location.hostname !== LICENSE_HOST && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+  location.replace('https://' + LICENSE_HOST + '/stats');
+}
+const $ = (id) => document.getElementById(id);
+const KEY = 'ff-stats-token';
+const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString('en-US'));
+const pct = (a, b) => (b ? (100 * a / b).toFixed(1) + '%' : '–');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function showLogin(msg) {
+  $('login').hidden = false; $('out').hidden = true; $('controls').hidden = true;
+  $('login-error').textContent = msg || '';
+}
+
+async function load() {
+  const token = localStorage.getItem(KEY);
+  if (!token) return showLogin();
+  $('reload').disabled = true;
+  try {
+    const r = await fetch('/api/stats?days=' + $('days').value, { headers: { authorization: 'Bearer ' + token } });
+    const data = await r.json();
+    if (r.status === 401) { localStorage.removeItem(KEY); return showLogin('トークンが違います。'); }
+    if (!r.ok) { $('out').hidden = false; $('out').innerHTML = '<p class="error">' + esc(data.error) + '</p>'; return; }
+    render(data);
+  } catch (e) {
+    $('out').hidden = false; $('out').innerHTML = '<p class="error">読み込めませんでした: ' + esc(e.message) + '</p>';
+  } finally { $('reload').disabled = false; }
+}
+
+function render(d) {
+  $('login').hidden = true; $('controls').hidden = false; $('out').hidden = false;
+  $('range').textContent = d.from === d.to ? d.to : d.from + ' – ' + d.to + '（日本時間）';
+  const T = (k) => (d.totals[k] || { n: 0, v: 0 });
+  const c = d.checkout && !d.checkout.error ? d.checkout : null;
+  const visitors = T('view').v;
+  const revenue = c ? Object.entries(c.revenue).map(([cur, v]) => cur + ' ' + v.toFixed(2)).join(' / ') || 'USD 0' : '–';
+  const finished = c ? c.paid + c.abandoned : 0;
+
+  const kpi = (label, value, sub) => `<div class="kpi"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub || '&nbsp;'}</div></div>`;
+  let h = '<section class="kpis">' +
+    kpi('来訪者', fmt(visitors), fmt(T('view').n) + ' 表示') +
+    kpi('体験版を開いた', fmt(T('demo_open').v), pct(T('demo_open').v, visitors) + ' / 来訪者') +
+    kpi('購入ボタン（回）', fmt(T('buy_click').n + T('demo_buy_click').n), 'サイト ' + fmt(T('buy_click').n) + ' / デモ ' + fmt(T('demo_buy_click').n)) +
+    kpi('決済画面へ', c ? fmt(c.started) : '–', 'Stripe') +
+    kpi('購入', c ? fmt(c.paid) : '–', revenue) +
+    kpi('購入をやめた', c ? fmt(c.abandoned) : '–', c ? pct(c.abandoned, finished) + ' / 決済画面' + (c.open ? '、決済中 ' + c.open : '') : '') +
+    '</section>';
+
+  if (d.checkout && d.checkout.error) h += `<p class="error">Stripe から読めませんでした: ${esc(d.checkout.error)}</p>`;
+
+  const steps = [
+    ['来訪者', visitors, ''],
+    ['料金欄まで見た', T('pricing_seen').v, ''],
+    ['体験版リンクを押した', T('demo_click').v, ''],
+    ['体験版を開いた', T('demo_open').v, ''],
+    ['購入ボタンを押した', T('buy_click').v + T('demo_buy_click').v, ''],
+  ];
+  if (c) steps.push(['決済画面へ (Stripe)', c.started, ''], ['購入した', c.paid, 'money'], ['決済画面で購入をやめた', c.abandoned, 'lost']);
+  else steps.push(['サンクスページ（購入）', T('thanks_view').v, 'money']);
+  const top = Math.max(1, ...steps.map((s) => s[1]));
+  h += '<h2>流れ</h2><div class="funnel">' + steps.map(([label, n, cls], i) =>
+    `<div class="step ${cls}"><span>${label}</span><span class="bar"><i style="width:${(100 * n / top).toFixed(1)}%"></i></span><span class="n">${fmt(n)}</span><span class="pct">${i ? pct(n, visitors) : ''}</span></div>`).join('') + '</div>';
+  h += '<p class="note">右端は来訪者に対する割合。人数は 1 日ごとの訪問者（日をまたぐと別に数えます）。ボタンは押された回数ではなく押した人数。「購入をやめた」は Stripe の決済画面を開いて 24 時間払わなかった数です。</p>';
+
+  const days = d.daily.map((r) => r.day);
+  if (c) for (const day of Object.keys(c.daily)) if (!days.includes(day)) days.push(day);
+  days.sort().reverse();
+  const by = Object.fromEntries(d.daily.map((r) => [r.day, r]));
+  const cell = (n) => `<td class="${n ? '' : 'zero'}">${fmt(n || 0)}</td>`;
+  h += '<h2>日ごと</h2><div class="scroll"><table><thead><tr><th>日付</th><th>来訪者</th><th>表示</th><th>料金欄</th><th>体験版</th><th>購入ボタン</th><th>決済画面</th><th>購入</th><th>やめた</th></tr></thead><tbody>' +
+    days.map((day) => {
+      const r = by[day] || {}; const v = (k) => (r[k] ? r[k].v : 0); const cd = (c && c.daily[day]) || {};
+      return `<tr><td>${day}</td>${cell(v('view'))}${cell(r.view ? r.view.n : 0)}${cell(v('pricing_seen'))}${cell(v('demo_open'))}${cell(v('buy_click') + v('demo_buy_click'))}${cell(cd.started)}${cell(cd.paid)}${cell(cd.abandoned)}</tr>`;
+    }).join('') + '</tbody></table></div>';
+  if (!days.length) h += '<p class="note">まだ記録がありません。</p>';
+
+  const list = (title, rows, empty) => `<div><h2>${title}</h2>` + (rows.length
+    ? '<table><tbody>' + rows.map((r) => `<tr><td>${esc(r.k || '(不明)')}</td><td>${fmt(r.v)}</td></tr>`).join('') + '</tbody></table>'
+    : `<p class="note">${empty}</p>`) + '</div>';
+  h += '<div class="cols">' +
+    list('どこから来たか', d.referrers, '記録なし（直接開いた人は数えません）') +
+    list('リンクの印 (utm_source / ref)', d.campaigns, 'リンクに ?ref=instagram などを付けると、ここに出ます') +
+    list('国', d.countries, '記録なし') +
+    list('端末', d.devices, '記録なし') +
+    '</div>';
+  $('out').innerHTML = h;
+}
+
+$('login').addEventListener('submit', (e) => {
+  e.preventDefault();
+  localStorage.setItem(KEY, $('token').value.trim());
+  $('token').value = '';
+  load();
+});
+$('days').addEventListener('change', load);
+$('reload').addEventListener('click', load);
+$('logout').addEventListener('click', () => { localStorage.removeItem(KEY); showLogin(); });
+load();
+</script>
+</body>
+</html>

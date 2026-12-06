@@ -20,6 +20,7 @@ import { ExciterDirectionPad } from './components/ExciterDirectionPad';
 import { RoomSpacePad } from './components/RoomSpacePad';
 import { APP_VERSION } from './config/version';
 import { DEFAULT_CHECKOUT_URL, isTrialMode, TRIAL_ALLOWED_SLUGS } from './config/edition';
+import { trackSiteEvent } from './config/siteEvents';
 import { getInitialLang, I18nKey, Lang, saveLang, t, TIP_DICT } from './config/i18n';
 import { computeStringPhysics, getAllowedExciters, STRING_MATERIALS } from './config/physicsRules';
 import { applyHostPlatform } from './config/platform';
@@ -652,6 +653,7 @@ async function bootstrap(): Promise<void> {
   applyTheme('cyan');
 
   const urlTrialMode = isTrialMode();
+  trackSiteEvent('demo_open');
   let licenseStatus: LicenseStatus | null = null;
   let showVirtualMics = false;
   try {
@@ -3267,6 +3269,7 @@ async function bootstrap(): Promise<void> {
       buyBtn.style.width = '100%';
       buyBtn.textContent = t('licBuyBtn', lang);
       buyBtn.addEventListener('click', () => {
+        trackSiteEvent('demo_buy_click', 'trial_modal');
         if (bridge.openExternalUrl) {
           bridge.openExternalUrl(checkoutUrl);
         } else {
